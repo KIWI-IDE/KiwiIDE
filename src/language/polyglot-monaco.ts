@@ -328,16 +328,26 @@ export function completionFromLsp(monaco: MonacoApi, item: any, defaults: any, f
   };
 }
 
+type CachedCompletion = {
+  version: number;
+  line: number;
+  column: number;
+  triggerCharacter?: string;
+  result: any;
+};
+
 type TrackedModel = {
   model: Monaco.editor.ITextModel;
   root: string;
   languageId: string;
   available: boolean;
+  warmed: boolean;
   syncedVersion: number;
   lastAttempt: number;
   queue: Promise<boolean>;
   listeners: Monaco.IDisposable[];
   timer?: ReturnType<typeof setTimeout>;
+  completionCache?: CachedCompletion;
   released: boolean;
   closing?: Promise<boolean>;
 };
@@ -565,6 +575,8 @@ export function registerPolyglotLanguageProviders(
   };
 
   const sync = (state: TrackedModel): Promise<boolean> => {
+    clearTimeout(state.timer);
+    state.timer = undefined;
     state.queue = state.queue.catch(() => false).then(async () => {
       if (state.released || disposed || !bridge || state.model.isDisposed()) return false;
       const version = state.model.getVersionId();
@@ -601,10 +613,11 @@ export function registerPolyglotLanguageProviders(
     }
     if (previous && previous.root === root && previous.languageId === languageId && !force) return previous;
     const closing = previous ? release(previous) : null;
-    const state: TrackedModel = { model, root, languageId, available: false, syncedVersion: 0, lastAttempt: 0, queue: Promise.resolve(false), listeners: [], released: false };
+    const state: TrackedModel = { model, root, languageId, available: false, warmed: false, syncedVersion: 0, lastAttempt: 0, queue: Promise.resolve(false), listeners: [], released: false };
     tracked.set(key, state);
     state.listeners.push(model.onDidChangeContent(() => {
       clearTimeout(state.timer);
+      state.completionCache = undefined;
       monaco.editor.setModelMarkers(state.model, owner, []);
       state.timer = setTimeout(() => { void sync(state); }, 80);
     }), model.onWillDispose(() => release(state)));
@@ -612,6 +625,106 @@ export function registerPolyglotLanguageProviders(
     if (closing) state.queue = closing.then(() => false);
     void sync(state);
     return state;
+  };
+
+  const retriggerSuggest = (
+    model: Monaco.editor.ITextModel,
+    cursor: Monaco.IPosition,
+    version: number,
+  ) => {
+    if (disposed || model.isDisposed() || model.getVersionId() !== version) return;
+    const editor = monaco.editor.getEditors?.().find((candidate) => candidate.getModel() === model);
+    const at = editor?.getPosition();
+    if (!editor || !at || at.lineNumber !== cursor.lineNumber || at.column !== cursor.column) return;
+    if (!editor.hasTextFocus?.()) return;
+    editor.trigger("kiwi.polyglot", "editor.action.triggerSuggest", {});
+  };
+
+  const requestCompletion = async (
+    model: Monaco.editor.ITextModel,
+    cursor: Monaco.IPosition,
+    context: Monaco.languages.CompletionContext,
+    hasLocal: boolean,
+    token?: Monaco.CancellationToken,
+  ): Promise<{ result: any; timedOut: boolean }> => {
+    const state = track(model);
+    if (!state || !bridge || token?.isCancellationRequested) return { result: null, timedOut: false };
+    const version = model.getVersionId();
+    const cached = state.completionCache;
+    if (cached && cached.version === version && cached.line === cursor.lineNumber
+      && cached.column === cursor.column && cached.triggerCharacter === context.triggerCharacter) {
+      return { result: cached.result, timedOut: false };
+    }
+    const requestId = `polyglot-${Date.now()}-${++requestSequence}`;
+    let cancelled = false;
+    let totalTimer: ReturnType<typeof setTimeout> | undefined;
+    let paintTimer: ReturnType<typeof setTimeout> | undefined;
+    let resolveCancelled: (outcome: { result: any; timedOut: boolean }) => void = () => undefined;
+    const cancellation = new Promise<{ result: any; timedOut: boolean }>((resolve) => { resolveCancelled = resolve; });
+    const cancel = (timedOut = false) => {
+      if (cancelled) return;
+      cancelled = true;
+      resolveCancelled({ result: null, timedOut });
+      void bridge.cancel(requestId).catch(() => undefined);
+    };
+    const subscription = token?.onCancellationRequested(() => cancel(false));
+    const maxBudget = state.available ? 4_000 : 6_000;
+    const isAutoPrefixWithLocal = hasLocal && !context.triggerCharacter && context.triggerKind !== 0 && state.warmed;
+    const paintBudget = isAutoPrefixWithLocal ? 800 : maxBudget;
+    const isStillValid = () =>
+      !disposed && !cancelled && !model.isDisposed()
+      && model.getVersionId() === version && tracked.get(model.uri.toString()) === state;
+    const task = (async () => {
+      if (!await sync(state) || !isStillValid()) return { result: null, timedOut: false };
+      const result = await bridge.request({
+        root: state.root,
+        file: model.uri.fsPath,
+        languageId: state.languageId,
+        method: "textDocument/completion",
+        params: {
+          textDocument: { uri: model.uri.toString() },
+          position: lspPosition(cursor),
+          context: { triggerKind: context.triggerKind + 1, triggerCharacter: context.triggerCharacter },
+        },
+        requestId,
+      });
+      if (!isStillValid()) return { result: null, timedOut: false };
+      state.warmed = true;
+      state.completionCache = {
+        version,
+        line: cursor.lineNumber,
+        column: cursor.column,
+        triggerCharacter: context.triggerCharacter,
+        result,
+      };
+      return { result, timedOut: false };
+    })().catch(() => ({ result: null, timedOut: false })).finally(() => {
+      clearTimeout(totalTimer);
+      subscription?.dispose();
+    });
+    const hardTimeout = new Promise<{ result: any; timedOut: boolean }>((resolve) => {
+      totalTimer = setTimeout(() => { cancel(true); resolve({ result: null, timedOut: true }); }, maxBudget);
+    });
+    if (paintBudget >= maxBudget) {
+      return Promise.race([task, cancellation, hardTimeout]);
+    }
+    let fastPainted = false;
+    const fastPaint = new Promise<{ result: any; timedOut: boolean }>((resolve) => {
+      paintTimer = setTimeout(() => {
+        fastPainted = true;
+        resolve({ result: null, timedOut: true });
+      }, paintBudget);
+    });
+    void task.then((outcome) => {
+      if (fastPainted && outcome.result && isStillValid()) {
+        retriggerSuggest(model, cursor, version);
+      }
+    });
+    try {
+      return await Promise.race([task, cancellation, fastPaint, hardTimeout]);
+    } finally {
+      clearTimeout(paintTimer);
+    }
   };
 
   const request = async (model: Monaco.editor.ITextModel, method: string, params: Record<string, unknown>, token?: Monaco.CancellationToken, budget = 5_000): Promise<any> => {
@@ -689,7 +802,7 @@ export function registerPolyglotLanguageProviders(
         const range = { startLineNumber: cursor.lineNumber, startColumn: word.startColumn, endLineNumber: cursor.lineNumber, endColumn: word.endColumn };
         const before = model.getLineContent(cursor.lineNumber).slice(0, cursor.column - 1);
         const local = fallbackSuggestions(languageId, model.getValue(), before);
-        const result = await request(model, "textDocument/completion", { position: lspPosition(cursor), context: { triggerKind: context.triggerKind + 1, triggerCharacter: context.triggerCharacter } }, token, 1_200);
+        const { result, timedOut } = await requestCompletion(model, cursor, context, local.length > 0, token);
         if (model.isDisposed() || model.getVersionId() !== version || token.isCancellationRequested) return { suggestions: [] };
         const items = Array.isArray(result) ? result : result?.items || [];
         const suggestions: Monaco.languages.CompletionItem[] = [];
@@ -708,7 +821,7 @@ export function registerPolyglotLanguageProviders(
           localKeys.add(key);
           suggestions.push({ label: item.label, insertText: item.insertText, kind: monaco.languages.CompletionItemKind[item.kind], range, detail: item.detail, insertTextRules: item.snippet ? monaco.languages.CompletionItemInsertTextRule.InsertAsSnippet : undefined, sortText: `z-${item.kind === "Variable" ? "0" : item.kind === "Snippet" ? "1" : "2"}-${item.label}` });
         }
-        return { suggestions, incomplete: Boolean(result?.isIncomplete) || !tracked.get(model.uri.toString())?.available };
+        return { suggestions, incomplete: timedOut || Boolean(result?.isIncomplete) || !tracked.get(model.uri.toString())?.available };
       },
       resolveCompletionItem: async (item, token) => {
         const original = resolvedItems.get(item);

@@ -102,8 +102,14 @@ function harness(initial = "def greet():\n    pass\npri") {
     registerDocumentFormattingEditProvider: disposable, registerDocumentSymbolProvider: disposable, registerSignatureHelpProvider: disposable,
     registerCodeLensProvider: disposable,
   };
+  const editor = {
+    getModel: () => model,
+    getPosition: () => ({ lineNumber: text.split("\n").length, column: text.split("\n").at(-1)!.length + 1 }),
+    hasTextFocus: () => true,
+    trigger: vi.fn(),
+  };
   const monaco = {
-    languages, editor: { getModels: () => [model], onDidCreateModel: disposable, onDidChangeModelLanguage: disposable, setModelMarkers: vi.fn() },
+    languages, editor: { getModels: () => [model], getEditors: () => [editor], onDidCreateModel: disposable, onDidChangeModelLanguage: disposable, setModelMarkers: vi.fn() },
     MarkerSeverity: { Error: 8, Warning: 4, Info: 2, Hint: 1 },
     Uri: { parse: (uri: string) => ({ fsPath: decodeURIComponent(uri.replace(/^file:\/\/\//, "")).replace(/\//g, "\\") }) },
   } as any;
@@ -115,10 +121,10 @@ function harness(initial = "def greet():\n    pass\npri") {
     },
   } as any;
   const token = { isCancellationRequested: false, onCancellationRequested: disposable } as any;
-  const provide = () => completions.get("python").provideCompletionItems(model, { lineNumber: text.split("\n").length, column: text.split("\n").at(-1)!.length + 1 }, { triggerKind: 0 }, token);
+  const provide = (context: any = { triggerKind: 0 }) => completions.get("python").provideCompletionItems(model, { lineNumber: text.split("\n").length, column: text.split("\n").at(-1)!.length + 1 }, context, token);
   const install = () => registerPolyglotLanguageProviders(monaco, api, () => "C:\\project");
   return {
-    model, api, provide, install, completions, monaco, token,
+    model, editor, api, provide, install, completions, monaco, token,
     edit(next: string) { text = next; version += 1; changes.forEach((callback) => callback()); },
     close() { modelDisposed = true; closes.forEach((callback) => callback()); },
   };
@@ -281,5 +287,47 @@ describe("polyglot model lifecycle", () => {
     expect(customModel.languageId).toBe("mydsl");
 
     controller.syncCustomLanguages([]);
+  });
+
+  it("waits past 1.2s for cold dot completion and preserves LSP results", async () => {
+    vi.useFakeTimers();
+    const h = harness("from pathlib import Path\np = Path('.')\np.");
+    h.model.getWordUntilPosition = () => ({ word: "", startColumn: 3, endColumn: 3 });
+    h.api.polyglot.request.mockImplementationOnce(() => new Promise((resolve) => {
+      setTimeout(() => resolve({ items: [{ label: "exists", kind: 2 }] }), 2_400);
+    }));
+    controllers.push(h.install());
+    await vi.waitFor(() => expect(h.api.polyglot.open).toHaveBeenCalledTimes(1));
+    const pending = h.provide({ triggerKind: 1, triggerCharacter: "." });
+    await vi.advanceTimersByTimeAsync(2_400);
+    const result = await pending;
+    expect(result.suggestions.map((item: any) => item.label)).toContain("exists");
+    expect(result.incomplete).toBe(false);
+    expect(h.api.polyglot.cancel).not.toHaveBeenCalled();
+  });
+
+  it("shows local suggestions immediately on slow warm typing, marks incomplete, and retriggers once LSP finishes", async () => {
+    vi.useFakeTimers();
+    const h = harness();
+    controllers.push(h.install());
+    await vi.waitFor(() => expect(h.api.polyglot.open).toHaveBeenCalledTimes(1));
+    // First completion warms the session.
+    await h.provide({ triggerKind: 0 });
+    h.edit("def greet():\n    pass\npri");
+    h.api.polyglot.request.mockImplementationOnce(() => new Promise((resolve) => {
+      setTimeout(() => resolve({ items: [{ label: "priority_value", kind: 6 }] }), 1_400);
+    }));
+    const pending = h.provide({ triggerKind: 2 });
+    await vi.advanceTimersByTimeAsync(850);
+    const fast = await pending;
+    expect(fast.incomplete).toBe(true);
+    expect(fast.suggestions.map((item: any) => item.label)).toContain("print");
+    expect(h.api.polyglot.cancel).not.toHaveBeenCalled();
+
+    await vi.advanceTimersByTimeAsync(600);
+    expect(h.editor.trigger).toHaveBeenCalledWith("kiwi.polyglot", "editor.action.triggerSuggest", {});
+    const cached = await h.provide({ triggerKind: 2 });
+    expect(cached.suggestions.map((item: any) => item.label)).toContain("priority_value");
+    expect(cached.incomplete).toBe(false);
   });
 });

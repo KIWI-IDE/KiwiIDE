@@ -265,7 +265,7 @@ try {
   assert.ok(collabRail.label.includes("CodeToGetter"), `CodeToGetter rail label is unclear: ${JSON.stringify(collabRail)}`);
   await leftClickElement(cdp, '.right-rail button[title="CodeToGetter"]');
   await waitFor(
-    () => evaluate(cdp, "document.querySelector('.right-tool-window')?.dataset.rightTool === 'collab'"),
+    () => evaluate(cdp, "document.querySelector('.right-tool-window')?.dataset.rightTool === 'collab' && Boolean(document.querySelector('.right-tool-window[data-right-tool=\"collab\"] .codetogetter'))"),
     8_000,
     "CodeToGetter right tool window",
   );
@@ -3429,7 +3429,7 @@ try {
     () => evaluate(cdp, `(() => {
       const rows = [...document.querySelectorAll('.problem-group > button')];
       return rows.some(row => row.textContent?.includes('wird nie geschlossen')
-        && row.querySelector('.problem-source')?.textContent === 'Syntax');
+        && ['Kiwi Syntax', 'Syntax'].includes(row.querySelector('.problem-source')?.textContent || ''));
     })()`),
     10_000,
     "instant syntax diagnostic",

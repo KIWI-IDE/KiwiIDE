@@ -7997,6 +7997,15 @@ function IdeApp() {
     };
   }, [editorReady]);
 
+  // Dismiss open suggest / inline ghost-text popups before @monaco-editor/react swaps
+  // the underlying model so GhostTextView never reads a stale line from the prior file.
+  useLayoutEffect(() => {
+    const editor = editorRef.current;
+    if (!editor) return;
+    editor.trigger("kiwi.modelSwitch", "hideSuggestWidget", {});
+    editor.trigger("kiwi.modelSwitch", "editor.action.inlineSuggest.hide", {});
+  }, [activePath]);
+
   const onEditorMount: OnMount = (editor, monaco) => {
     macroRecorder.current?.attach(editor);
     gitHunkStagingRef.current?.dispose();
@@ -8092,41 +8101,33 @@ function IdeApp() {
       // other line break in the editor is.
       editor.trigger("keyboard", "type", { text: "\n" });
     });
+    const triggerCompletion = (instance: MonacoEditor.ICodeEditor, intent: "basic" | "smart") => {
+      languageProviderRef.current?.setCompletionIntent(intent);
+      const model = instance.getModel();
+      if (model && workspaceRootRef.current && model.getLanguageId() === "java" && window.kiwi) {
+        // Trigger sync non-blockingly so Ctrl+Space still shows local/template
+        // completions immediately even while Gradle or JDT LS is indexing.
+        void window.kiwi.language.change({
+          root: workspaceRootRef.current,
+          file: model.uri.fsPath,
+          text: model.getValue(),
+        }).catch(() => undefined);
+      }
+      instance.trigger("keyboard", "editor.action.triggerSuggest", {});
+    };
     editor.addAction({
       id: "kiwi.triggerBasicCompletion",
       label: "Basic Code Completion",
       keybindings: [monaco.KeyMod.CtrlCmd | monaco.KeyCode.Space],
       // Deliberately not in the context menu: completion is a keyboard action,
       // and two entries for it pushed the navigation commands out of sight.
-      run: async (instance) => {
-        languageProviderRef.current?.setCompletionIntent("basic");
-        const model = instance.getModel();
-        if (model && workspaceRootRef.current && model.getLanguageId() === "java" && window.kiwi) {
-          await window.kiwi.language.change({
-            root: workspaceRootRef.current,
-            file: model.uri.fsPath,
-            text: model.getValue(),
-          }).catch(() => undefined);
-        }
-        instance.trigger("keyboard", "editor.action.triggerSuggest", {});
-      },
+      run: (instance) => triggerCompletion(instance, "basic"),
     });
     editor.addAction({
       id: "kiwi.triggerSmartCompletion",
       label: "Smart Code Completion",
       keybindings: [monaco.KeyMod.CtrlCmd | monaco.KeyMod.Shift | monaco.KeyCode.Space],
-      run: async (instance) => {
-        languageProviderRef.current?.setCompletionIntent("smart");
-        const model = instance.getModel();
-        if (model && workspaceRootRef.current && model.getLanguageId() === "java" && window.kiwi) {
-          await window.kiwi.language.change({
-            root: workspaceRootRef.current,
-            file: model.uri.fsPath,
-            text: model.getValue(),
-          }).catch(() => undefined);
-        }
-        instance.trigger("keyboard", "editor.action.triggerSuggest", {});
-      },
+      run: (instance) => triggerCompletion(instance, "smart"),
     });
     editor.addAction({
       id: "kiwi.completeStatement",
