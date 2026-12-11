@@ -41,6 +41,7 @@ import {
 import { JAVA_LANGUAGE_LEVELS } from "../language-levels";
 import { parseCustomTemplates, templateFileExample } from "../language/custom-templates";
 import { LanguageServersSettings } from "./LanguageServersSettings";
+import { ProjectEnvironmentSettings } from './ProjectEnvironmentSettings';
 
 type Category = "java" | "languages" | "editor" | "autocomplete" | "appearance" | "build" | "explorer" | "runDebug" | "terminal" | "accounts" | "system";
 
@@ -520,11 +521,16 @@ export function SettingsDialog({
             )}
 
             {category === "languages" && (
+              <>
+              <ProjectEnvironmentSettings root={workspaceRoot} value={projectSettings.environment} onChange={environment=>onProjectChange({environment})} testRunner={projectSettings.testRunner} onTestRunnerChange={testRunner=>onProjectChange({testRunner})} />
               <LanguageServersSettings
                 root={workspaceRoot}
                 configuration={settings.languageServers || {}}
+                customLanguages={settings.customLanguages || []}
                 onChange={(languageServers) => void onGlobalChange({ languageServers })}
+                onCustomLanguagesChange={(customLanguages) => void onGlobalChange({ customLanguages })}
               />
+              </>
             )}
 
             {category === "editor" && (

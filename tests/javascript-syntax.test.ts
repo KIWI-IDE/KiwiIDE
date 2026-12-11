@@ -174,4 +174,12 @@ describe("JavaScript & TypeScript syntax checks", () => {
     }
     expect(unexpected).toEqual([]);
   });
+
+  it("detects empty template interpolation ${} and !=== operator", () => {
+    const emptyExpr = findJavaScriptSyntaxProblems("const msg = `hello ${}`;", "typescript");
+    expect(emptyExpr.some((p) => p.kind === "invalid-syntax" && p.message.includes("${}"))).toBe(true);
+    const quadrupleNeq = findJavaScriptSyntaxProblems("if (a !=== b) {}", "javascript");
+    expect(quadrupleNeq.some((p) => p.kind === "invalid-syntax" && p.message.includes("!==="))).toBe(true);
+    expect(findJavaScriptSyntaxProblems("const msg = `hello ${name || 'ok'}`;", "typescript")).toEqual([]);
+  });
 });

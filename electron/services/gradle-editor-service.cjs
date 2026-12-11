@@ -54,9 +54,10 @@ class GradleEditorService {
       const task = `_kiwiEditorModel_${crypto.randomBytes(5).toString("hex")}`;
       const args = [task, "--init-script", path.join(__dirname, "gradle-editor-model.gradle"), `-Dkiwi.editor.task=${task}`, "--console=plain", "--no-daemon", "--no-configuration-cache", ...(project.gradleOffline ? ["--offline"] : [])];
       let child;
+      const environment=this.builds.environments?await this.builds.environments.prepare(root):{env:process.env};
       const result = await this.run(command, args, {
         cwd: root, timeoutMs: 120_000,
-        env: { ...process.env, JAVA_HOME: jdk.path, PATH: `${path.join(jdk.path, "bin")}${path.delimiter}${process.env.PATH || ""}` },
+        env: { ...environment.env, JAVA_HOME: jdk.path, PATH: `${path.join(jdk.path, "bin")}${path.delimiter}${environment.env.PATH || ""}` },
         onSpawn: value => { child = value; this.children.add(value); if (this.stopped) void terminateProcessTree(value); },
       }).finally(() => this.children.delete(child));
       if (this.stopped) return;

@@ -14444,3 +14444,26 @@ button.file-health-item:hover { background: var(--panel-05); }
 
 .deploy-outcome.ok { background: rgba(80, 150, 60, .14); color: var(--green); }
 .deploy-outcome.bad { background: rgba(160, 48, 43, .12); color: #e99a94; }
+.analysis-state { margin-left: auto; padding: 4px 8px; color: var(--text-muted); font-size: 11px; }
+.test-case-details { border-bottom: 1px solid var(--border); padding: 6px 10px; }
+.test-case-details > summary { display: flex; align-items: center; gap: 7px; cursor: pointer; }
+.test-case-details > summary > small { margin-left: auto; opacity: .7; }
+.test-case-details.failed > summary { color: var(--red, #e99a94); }
+.test-case-details.passed > summary { color: var(--green); }
+.test-case-details pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 280px; overflow: auto; user-select: text; font-size: 12px; }
+.test-case-details button { margin: 6px 6px 0 0; }
+.settings-content .project-environment-settings { display: flex; flex-direction: column; align-items: stretch; gap: 12px; padding: 18px 20px; min-height: 0; }
+.project-environment-settings h2 { margin: 0; font-size: 18px; }
+.project-environment-settings h3 { margin: 12px 0 0; font-size: 14px; }
+.project-environment-settings p { margin: 0; font-size: 12px; line-height: 1.6; color: var(--chrome-13); }
+.project-environment-settings label { display: flex; flex-direction: column; gap: 6px; min-width: 0; flex: 1; font-size: 12px; }
+.project-environment-settings input, .project-environment-settings select, .project-environment-settings textarea { width: 100%; min-width: 0; max-width: 100%; padding: 6px 8px; }
+.settings-content .project-environment-settings .setting-row { display: flex; gap: 12px; padding: 10px 0; min-height: 0; align-items: center; }
+.project-environment-settings .setting-row > small { max-width: 130px; font-size: 11px; }
+.project-environment-settings code { overflow-wrap: anywhere; }
+.test-method.failed svg:first-child { color: var(--red, #e99a94); }
+.test-method.skipped svg:first-child { color: var(--text-muted); }
+.copy-test-failure { display: inline-flex; align-items: center; gap: 6px; }
+.test-case-row { display: flex; align-items: flex-start; gap: 8px; }
+.test-case-row > .test-case { flex: 1; min-width: 0; }
+.test-case-row > .copy-test-failure { flex-shrink: 0; }

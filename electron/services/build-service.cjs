@@ -160,6 +160,7 @@ class BuildService {
   }
 
   async captureBuildTool(root, tool, command, args, options = {}) {
+    if(this.environments){const environment=await this.environments.prepare(root);const javaHome=options.env?.JAVA_HOME || environment.env.JAVA_HOME;options={...options,env:{...(options.env || {}),...environment.env,...(javaHome?{JAVA_HOME:javaHome,PATH:`${path.join(javaHome,'bin')}${path.delimiter}${environment.env.PATH || ''}`}:{})}};}
     const first = await spawnCapture(command, args, options);
     if (first.code === 0 || !this.cacheRecovery) return first;
     const output = `${first.stdout || ""}\n${first.stderr || ""}`;
@@ -190,9 +191,10 @@ class BuildService {
     const languageLevel = module?.languageLevel || project.languageLevel;
     const env = {
       ...process.env,
+      ...(this.environments?.resolve(root).env || {}),
       ...(jdk.available ? {
         JAVA_HOME: jdk.path,
-        PATH: `${path.join(jdk.path, "bin")}${path.delimiter}${process.env.PATH || ""}`,
+        PATH: `${path.join(jdk.path, "bin")}${path.delimiter}${this.environments?.resolve(root).env.PATH || process.env.PATH || ""}`,
       } : {}),
       ...(config.env || {}),
     };
@@ -431,8 +433,9 @@ class BuildService {
           rejectOnError: true,
           env: {
             ...process.env,
+            ...(this.environments?.resolve(root).env || {}),
             JAVA_HOME: jdk.path,
-            PATH: `${path.join(jdk.path, "bin")}${path.delimiter}${process.env.PATH || ""}`,
+            PATH: `${path.join(jdk.path, "bin")}${path.delimiter}${this.environments?.resolve(root).env.PATH || process.env.PATH || ""}`,
           },
         });
         if (result.output) {
@@ -461,8 +464,9 @@ class BuildService {
     ];
     const env = {
       ...process.env,
+      ...(this.environments?.resolve(root).env || {}),
       JAVA_HOME: selectedJdk.path,
-      PATH: `${path.join(selectedJdk.path, "bin")}${path.delimiter}${process.env.PATH || ""}`,
+      PATH: `${path.join(selectedJdk.path, "bin")}${path.delimiter}${this.environments?.resolve(root).env.PATH || process.env.PATH || ""}`,
       ...(config.env || {}),
     };
     this.notifyWorkspaceChanged(root);

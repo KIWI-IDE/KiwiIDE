@@ -359,6 +359,41 @@ describe("workbench settings", () => {
     expect(reloaded.get().editorTokenColors).toEqual({ keyword: "FF8800", string: "00FF00", "javaKeyword:class": "FF44AA" });
   });
 
+  it("sanitizes and persists customLanguages alongside languageServers", async () => {
+    const userData = fs.mkdtempSync(path.join(fixtureRoot, "settings-custom-langs-"));
+    const service = new SettingsService(userData);
+    await service.load();
+    const saved = await service.update({
+      languageServers: { mydsl_2: { enabled: true, command: "mydsl-lsp", args: ["--stdio"] } },
+      customLanguages: [
+        {
+          id: "MyDSL_2",
+          name: "MyDSL v2",
+          extensions: [".dsl", "mdsl"],
+          syntaxProfile: "lisp",
+          lineComment: ";",
+          keywords: ["def", "fn"],
+          runCommand: "mydsl {file}",
+          lspCommand: "mydsl-lsp",
+        },
+        { id: "../bad", name: "Bad", extensions: ["x"] },
+      ],
+    });
+    expect(saved.languageServers.mydsl_2).toEqual({ enabled: true, command: "mydsl-lsp", args: ["--stdio"] });
+    expect(saved.customLanguages).toEqual([
+      expect.objectContaining({
+        id: "mydsl_2",
+        name: "MyDSL v2",
+        extensions: ["dsl", "mdsl"],
+        syntaxProfile: "lisp",
+        lineComment: ";",
+        keywords: ["def", "fn"],
+        runCommand: "mydsl {file}",
+        lspCommand: "mydsl-lsp",
+      }),
+    ]);
+  });
+
   it("sanitizes and persists advanced theme adjustments", async () => {
     const userData = fs.mkdtempSync(path.join(fixtureRoot, "settings-theme-adjustment-"));
     const service = new SettingsService(userData);

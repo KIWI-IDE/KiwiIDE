@@ -1,8 +1,17 @@
 import type * as Monaco from "monaco-editor";
-import type { KiwiApi } from "../types";
+import type { CustomLanguageDefinition, KiwiApi } from "../types";
 import { monacoCompletionKind } from "./completion-kinds";
 import { reportCompletionStatus } from "./completion-status";
-import { isPolyglotLanguage, languageDisplayName, polyglotLanguages, sourceLanguage } from "./language-catalog";
+import {
+  allPolyglotLanguages,
+  allSourceLanguages,
+  editorLanguageFromPath,
+  isPolyglotLanguage,
+  languageDisplayName,
+  setCustomLanguages,
+  sourceLanguage,
+  type SourceLanguage,
+} from "./language-catalog";
 
 type MonacoApi = typeof import("monaco-editor");
 type PolyglotApi = KiwiApi["polyglot"];
@@ -179,7 +188,8 @@ export function localSymbols(languageId: string, source: string): LocalSuggestio
     collect(/\b([A-Za-z_]\w*)\s*:=/g, "Variable");
     collect(/^\s*([A-Za-z_]\w*)\s+(?:\[\])?\*?[A-Za-z_][\w.]*/gm, "Variable");
   } else {
-    collect(/\b(?:class|struct|enum|interface|record|namespace)\s+([A-Za-z_]\w*)/g, "Class");
+    collect(/\b(?:class|struct|enum|interface|record|namespace|trait|type|contract)\s+([A-Za-z_]\w*)/g, "Class");
+    collect(/\b(?:fn|proc|def|function|sub)\s+([A-Za-z_]\w*)/g, "Function");
     collect(/\b(?:[A-Za-z_]\w*(?:::\w+)*(?:<[^;{}\n]+>)?[\s*&]+)+([A-Za-z_]\w*)\s*\([^;{}]*\)\s*(?:const\s*)?(?:noexcept\s*)?(?:\{|=>)/g, "Function");
     collect(/\b(?:var|int|char|long|short|float|double|bool|string|auto|size_t|NSInteger|NSUInteger|NSString|id)\s*[*&]?\s+([A-Za-z_]\w*)/g, "Variable");
     collect(/\b(?:[A-Za-z_]\w*(?:::\w+)*(?:<[^;{}\n]+>)?[\s*&]+)+([A-Za-z_]\w*)\s*(?:=|;|,|\))/g, "Variable");
@@ -221,7 +231,7 @@ function receiverKind(languageId: string, receiver: string, source: string): str
 /** Local completions remain usable while a server starts or is unavailable. */
 export function fallbackSuggestions(languageId: string, source: string, beforeCursor: string): LocalSuggestion[] {
   const language = sourceLanguage(languageId);
-  if (!language?.externalServer) return [];
+  if (!language || (!language.externalServer && !language.custom)) return [];
   const member = beforeCursor.match(/(\$?[A-Za-z_]\w*)\s*(?:\.|::|->|:)\s*[A-Za-z_\d]*$/);
   if (member) {
     const receiver = member[1];
@@ -252,7 +262,37 @@ export function languageModelPathKey(path: string): string {
 }
 
 const lspPosition = (cursor: Monaco.IPosition) => ({ line: cursor.lineNumber - 1, character: cursor.column - 1 });
+const lspRangeFromMonaco = (range: Monaco.IRange): LspRange => ({
+  start: { line: range.startLineNumber - 1, character: range.startColumn - 1 },
+  end: { line: range.endLineNumber - 1, character: range.endColumn - 1 },
+});
 const textEdit = (edit: { range: LspRange; newText: string }): Monaco.languages.TextEdit => ({ range: lspRange(edit.range), text: edit.newText });
+function lspWorkspaceEditToMonaco(monaco: MonacoApi, edit: any): Monaco.languages.WorkspaceEdit | undefined {
+  if (!edit || typeof edit !== "object") return undefined;
+  const edits: Monaco.languages.IWorkspaceTextEdit[] = [];
+  for (const [uri, changes] of Object.entries(edit.changes || {})) {
+    if (!Array.isArray(changes)) continue;
+    const resource = monaco.Uri.parse(uri);
+    for (const change of changes) {
+      if (change?.range && typeof change.newText === "string") {
+        edits.push({ resource, textEdit: textEdit(change), versionId: undefined });
+      }
+    }
+  }
+  if (Array.isArray(edit.documentChanges)) {
+    for (const item of edit.documentChanges) {
+      if (item?.textDocument?.uri && Array.isArray(item.edits)) {
+        const resource = monaco.Uri.parse(item.textDocument.uri);
+        for (const change of item.edits) {
+          if (change?.range && typeof change.newText === "string") {
+            edits.push({ resource, textEdit: textEdit(change), versionId: undefined });
+          }
+        }
+      }
+    }
+  }
+  return edits.length ? { edits } : undefined;
+}
 const documentation = (value: any): Monaco.IMarkdownString[] => {
   if (!value) return [];
   if (Array.isArray(value)) return value.flatMap(documentation);
@@ -305,6 +345,175 @@ type TrackedModel = {
 export interface PolyglotLanguageController extends Monaco.IDisposable {
   /** Force reopening also picks up changed server settings or a new install. */
   refreshModels(force?: boolean): void;
+  /** Synchronizes custom user/workspace language definitions and reclassifies open models. */
+  syncCustomLanguages(definitions: readonly CustomLanguageDefinition[]): void;
+}
+
+const DEFAULT_COMMENT_SYNTAX: Record<string, { line?: string; block?: [string, string]; nested?: boolean; singleQuoteString?: boolean; backtickString?: boolean }> = {
+  "objective-cpp": { line: "//", block: ["/*", "*/"], singleQuoteString: true },
+  zig: { line: "//", singleQuoteString: true },
+  odin: { line: "//", block: ["/*", "*/"], nested: true, singleQuoteString: true },
+  v: { line: "//", block: ["/*", "*/"], singleQuoteString: true },
+  gleam: { line: "//", singleQuoteString: false },
+  solidity: { line: "//", block: ["/*", "*/"], singleQuoteString: true },
+  groovy: { line: "//", block: ["/*", "*/"], singleQuoteString: true },
+  nim: { line: "#", block: ["#[", "]#"], nested: true, singleQuoteString: true, backtickString: true },
+  julia: { line: "#", block: ["#=", "=#"], nested: true, singleQuoteString: true, backtickString: true },
+  nix: { line: "#", block: ["/*", "*/"], singleQuoteString: false },
+  haskell: { line: "--", block: ["{-", "-}"], nested: true, singleQuoteString: false },
+  ocaml: { block: ["(*", "*)"], nested: true, singleQuoteString: false },
+  fsharp: { line: "//", block: ["(*", "*)"], nested: true, singleQuoteString: true },
+  clojure: { line: ";", singleQuoteString: false },
+  erlang: { line: "%", singleQuoteString: false },
+  gdscript: { line: "#", singleQuoteString: true },
+  terraform: { line: "#", block: ["/*", "*/"], singleQuoteString: false },
+  toml: { line: "#", singleQuoteString: true },
+  cmake: { line: "#", singleQuoteString: false },
+  makefile: { line: "#", singleQuoteString: true },
+  assembly: { line: ";", singleQuoteString: true },
+  autohotkey: { line: ";", block: ["/*", "*/"], singleQuoteString: true },
+  vue: { line: "//", block: ["<!--", "-->"], singleQuoteString: true, backtickString: true },
+  svelte: { line: "//", block: ["<!--", "-->"], singleQuoteString: true, backtickString: true },
+};
+
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function commentSyntaxFor(language: SourceLanguage) {
+  const preset = DEFAULT_COMMENT_SYNTAX[language.id] || {};
+  const line = language.lineComment !== undefined ? (language.lineComment || undefined) : preset.line ?? (language.syntaxProfile === "hash-script" || language.syntaxProfile === "python-like" || language.syntaxProfile === "toml" || language.syntaxProfile === "yaml" || language.syntaxProfile === "shell" || language.syntaxProfile === "hcl" ? "#" : "//");
+  const block = language.blockComment !== undefined ? language.blockComment : preset.block ?? (language.syntaxProfile === "html" || language.syntaxProfile === "markup" ? ["<!--", "-->"] : language.syntaxProfile === "c-like" || language.syntaxProfile === "css" ? ["/*", "*/"] : language.syntaxProfile === "ml" ? ["(*", "*)"] : undefined);
+  const nested = language.nestedBlockComments ?? preset.nested ?? false;
+  const singleQuoteString = preset.singleQuoteString ?? !["haskell", "ocaml", "clojure", "erlang", "nix", "gleam", "rust"].includes(language.id);
+  const backtickString = preset.backtickString ?? ["javascript", "typescript", "go", "nim", "julia", "kotlin", "groovy", "vue", "svelte"].includes(language.id);
+  return { line, block, nested, singleQuoteString, backtickString };
+}
+
+function buildLanguageConfiguration(language: SourceLanguage): Monaco.languages.LanguageConfiguration {
+  const syntax = commentSyntaxFor(language);
+  const isMarkup = language.id === "vue" || language.id === "svelte" || language.syntaxProfile === "html" || language.syntaxProfile === "markup";
+  const autoClosingPairs: Monaco.languages.IAutoClosingPairConditional[] = [
+    { open: "{", close: "}" },
+    { open: "[", close: "]" },
+    { open: "(", close: ")" },
+    { open: '"', close: '"', notIn: ["string"] },
+  ];
+  if (syntax.singleQuoteString) autoClosingPairs.push({ open: "'", close: "'", notIn: ["string", "comment"] });
+  if (isMarkup) autoClosingPairs.push({ open: "<!--", close: "-->", notIn: ["comment", "string"] });
+  return {
+    comments: {
+      ...(syntax.line ? { lineComment: syntax.line } : {}),
+      ...(syntax.block ? { blockComment: syntax.block } : {}),
+    },
+    brackets: isMarkup ? [["<!--", "-->"], ["<", ">"], ["{", "}"], ["[", "]"], ["(", ")"]] : [["{", "}"], ["[", "]"], ["(", ")"]],
+    autoClosingPairs,
+    surroundingPairs: [
+      { open: "{", close: "}" },
+      { open: "[", close: "]" },
+      { open: "(", close: ")" },
+      { open: '"', close: '"' },
+    ],
+  };
+}
+
+function buildMonarchTokensProvider(language: SourceLanguage): Monaco.languages.IMonarchLanguage {
+  if (language.id === "objective-cpp") {
+    return {
+      keywords: [...language.keywords],
+      tokenizer: {
+        root: [
+          [/\/\*/, "comment", "@comment"], [/\/\/.*$/, "comment"], [/^\s*#.*/, "keyword"],
+          [/@?"/, "string", "@string"], [/'(?:\\.|[^'\\])*'/, "string"],
+          [/@?[A-Za-z_]\w*/, { cases: { "@keywords": "keyword", "@default": "identifier" } }],
+          [/\d+(?:\.\d+)?(?:[eE][+-]?\d+)?[uUlLfF]*/, "number"], [/[{}()[\]]/, "@brackets"],
+        ],
+        comment: [[/[^/*]+/, "comment"], [/\*\//, "comment", "@pop"], [/[/*]/, "comment"]],
+        string: [[/[^\\"]+/, "string"], [/\\./, "string.escape"], [/"/, "string", "@pop"]],
+      },
+    };
+  }
+
+  const syntax = commentSyntaxFor(language);
+  const root: Monaco.languages.IMonarchLanguageRule[] = [
+    [/[ \t\r\n]+/, "white"],
+  ];
+  const tokenizer: Record<string, Monaco.languages.IMonarchLanguageRule[]> = {
+    root,
+    stringDouble: [[/[^\\"]+/, "string"], [/\\./, "string.escape"], [/"/, "string", "@pop"]],
+    stringSingle: [[/[^\\']+/, "string"], [/\\./, "string.escape"], [/'/, "string", "@pop"]],
+    stringBacktick: [[/[^\\`]+/, "string"], [/\\./, "string.escape"], [/`/, "string", "@pop"]],
+  };
+
+  if (syntax.block) {
+    const [open, close] = syntax.block;
+    const escapedOpen = escapeRegExp(open);
+    const escapedClose = escapeRegExp(close);
+    root.push([new RegExp(escapedOpen), "comment", "@comment"]);
+    const firstChars = escapeRegExp([...new Set([...open, ...close])].join(""));
+    const commentRules: Monaco.languages.IMonarchLanguageRule[] = [
+      [new RegExp(`[^${firstChars}]+`), "comment"],
+    ];
+    if (syntax.nested) commentRules.push([new RegExp(escapedOpen), "comment", "@push"]);
+    commentRules.push([new RegExp(escapedClose), "comment", "@pop"]);
+    commentRules.push([new RegExp(`[${firstChars}]`), "comment"]);
+    tokenizer.comment = commentRules;
+  }
+
+  if (syntax.line) {
+    if (language.id === "nim") root.push([/#(?!\[).*$/, "comment"]);
+    else if (language.id === "julia") root.push([/#(?!=).*$/, "comment"]);
+    else root.push([new RegExp(`${escapeRegExp(syntax.line)}.*$`), "comment"]);
+  }
+
+  if (["c", "cpp", "csharp", "zig"].includes(language.id)) {
+    root.push([/^\s*#\s*[A-Za-z_]\w*/, "keyword.directive"]);
+  }
+  if (language.id === "toml") {
+    root.push([/^\s*\[\[?[^\]\n]+\]\]?/, "type.identifier"]);
+  }
+  if (language.id === "dockerfile") {
+    root.push([/^\s*[A-Z]{2,}\b/, { cases: { "@keywords": "keyword", "@default": "identifier" } }]);
+  }
+  if (language.id === "vue" || language.id === "svelte" || language.syntaxProfile === "html" || language.syntaxProfile === "markup") {
+    root.push([/<\/?[A-Za-z_][\w.:-]*/, "tag"]);
+    root.push([/\/?>/, "tag"]);
+  }
+
+  root.push([/"/, "string", "@stringDouble"]);
+  if (syntax.singleQuoteString) root.push([/'/, "string", "@stringSingle"]);
+  if (syntax.backtickString) root.push([/`/, "string", "@stringBacktick"]);
+  root.push([/0[xX][0-9a-fA-F_]+|0[bB][01_]+|0[oO][0-7_]+|\d+(?:\.\d+)?(?:[eE][+-]?\d+)?/, "number"]);
+  root.push([/[A-Za-z_][\w-]*/, { cases: { "@keywords": "keyword", "@builtins": "type.identifier", "@default": "identifier" } }]);
+  root.push([/[{}()[\]]/, "@brackets"]);
+
+  return {
+    keywords: [...language.keywords],
+    builtins: [...language.builtins],
+    tokenizer,
+  };
+}
+
+function registerLanguageGrammarInMonaco(monaco: MonacoApi, language: SourceLanguage, registeredCustomIds: Set<string>): void {
+  if (typeof monaco.languages.register !== "function") return;
+  const existing = new Set((monaco.languages.getLanguages?.() || []).map((item) => item.id));
+  const shouldRegister = !existing.has(language.id) || (Boolean(language.custom) && !registeredCustomIds.has(language.id));
+  if (!shouldRegister) return;
+  if (!existing.has(language.id)) {
+    monaco.languages.register({
+      id: language.id,
+      aliases: [language.name, language.id],
+      extensions: language.extensions.map((ext) => `.${ext}`),
+      ...(language.filenames?.length ? { filenames: [...language.filenames] } : {}),
+    });
+  }
+  if (typeof monaco.languages.setLanguageConfiguration === "function") {
+    monaco.languages.setLanguageConfiguration(language.id, buildLanguageConfiguration(language));
+  }
+  if (typeof monaco.languages.setMonarchTokensProvider === "function") {
+    monaco.languages.setMonarchTokensProvider(language.id, buildMonarchTokensProvider(language));
+  }
+  if (language.custom) registeredCustomIds.add(language.id);
 }
 
 /** Installs providers and owns the complete lifecycle of non-Java documents. */
@@ -317,32 +526,27 @@ export function registerPolyglotLanguageProviders(
   const disposables: Monaco.IDisposable[] = [];
   const tracked = new Map<string, TrackedModel>();
   const resolvedItems = new WeakMap<Monaco.languages.CompletionItem, { model: Monaco.editor.ITextModel; item: any }>();
+  const resolvedCodeActions = new WeakMap<Monaco.languages.CodeAction, { model: Monaco.editor.ITextModel; action: any }>();
+  const semanticLegends = new Map<string, Monaco.languages.SemanticTokensLegend>();
+  const semanticRegistrations = new Map<string, Monaco.IDisposable>();
+  const registeredProviderIds = new Set<string>();
+  const registeredCustomGrammars = new Set<string>();
   let disposed = false;
   let requestSequence = 0;
   const owner = "kiwi-polyglot";
+  const clearBundledDiagnostics = (state:TrackedModel) => {
+    if(!state.available || !['javascript','typescript'].includes(state.languageId))return;
+    for(const bundled of ['javascript','typescript'])if(monaco.editor.getModelMarkers?.({owner:bundled,resource:state.model.uri}).length)monaco.editor.setModelMarkers(state.model,bundled,[]);
+  };
+  if(monaco.editor.onDidChangeMarkers)disposables.push(monaco.editor.onDidChangeMarkers(uris=>{for(const uri of uris){const state=tracked.get(uri.toString());if(state)clearBundledDiagnostics(state);}}));
 
-  // Monaco bundles Objective-C and C++ separately but has no .mm registration.
-  if (!monaco.languages.getLanguages().some((language) => language.id === "objective-cpp")) {
-    monaco.languages.register({ id: "objective-cpp", aliases: ["Objective-C++"], extensions: [".mm"] });
-    // The language registration is window-wide, like Monaco's bundled
-    // grammars; remounting an editor must not remove the .mm tokenizer.
-    monaco.languages.setLanguageConfiguration("objective-cpp", {
-      comments: { lineComment: "//", blockComment: ["/*", "*/"] }, brackets: [["{", "}"], ["[", "]"], ["(", ")"]],
-      autoClosingPairs: [{ open: "{", close: "}" }, { open: "[", close: "]" }, { open: "(", close: ")" }, { open: '"', close: '"', notIn: ["string"] }],
-    });
-    monaco.languages.setMonarchTokensProvider("objective-cpp", {
-      keywords: sourceLanguage("objective-cpp")!.keywords, tokenizer: {
-        root: [
-          [/\/\*/, "comment", "@comment"], [/\/\/.*$/, "comment"], [/^\s*#.*/, "keyword"],
-          [/@?"/, "string", "@string"], [/'(?:\\.|[^'\\])*'/, "string"],
-          [/@?[A-Za-z_]\w*/, { cases: { "@keywords": "keyword", "@default": "identifier" } }],
-          [/\d+(?:\.\d+)?(?:[eE][+-]?\d+)?[uUlLfF]*/, "number"], [/[{}()[\]]/, "@brackets"],
-        ],
-        comment: [[/[^/*]+/, "comment"], [/\*\//, "comment", "@pop"], [/[/*]/, "comment"]],
-        string: [[/[^\\"]+/, "string"], [/\\./, "string.escape"], [/"/, "string", "@pop"]],
-      },
-    });
-  }
+  const syncAllMonacoGrammars = () => {
+    for (const lang of allSourceLanguages()) {
+      if (lang.id === "java") continue;
+      registerLanguageGrammarInMonaco(monaco, lang, registeredCustomGrammars);
+    }
+  };
+  syncAllMonacoGrammars();
 
   const release = (state: TrackedModel) => {
     if (state.released) return state.closing || Promise.resolve(true);
@@ -369,15 +573,18 @@ export function registerPolyglotLanguageProviders(
         if (state.lastAttempt && Date.now() - state.lastAttempt < 3_000) return false;
         state.lastAttempt = Date.now();
         reportCompletionStatus(state.model.uri.fsPath, "server-starting", "", "server");
-        const result = await bridge.open({ root: state.root, file: state.model.uri.fsPath, text, languageId: state.languageId });
+        const result = await bridge.open({ root: state.root, file: state.model.uri.fsPath, text, languageId: state.languageId, modelVersion:version });
         state.available = Boolean(result.available);
+        const legend = (result as any)?.capabilities?.semanticTokensProvider?.legend;
+        if (legend?.tokenTypes?.length) updateSemanticLegend(state.languageId, legend);
         reportCompletionStatus(state.model.uri.fsPath, result.available ? "ready" : result.status === "missing" || result.status === "disabled" ? "server-missing" : "server-error", result.reason || "", "server");
         if (state.available) state.syncedVersion = version;
       } else if (version !== state.syncedVersion) {
-        const changed = await bridge.change({ root: state.root, file: state.model.uri.fsPath, text });
+        const changed = await bridge.change({ root: state.root, file: state.model.uri.fsPath, text, modelVersion:version });
         if (changed) state.syncedVersion = version;
         else { state.available = false; state.lastAttempt = 0; }
       }
+      clearBundledDiagnostics(state);
       return state.available;
     }).catch(() => { state.available = false; reportCompletionStatus(state.model.uri.fsPath, "server-error", "", "server"); return false; });
     return state.queue;
@@ -398,6 +605,7 @@ export function registerPolyglotLanguageProviders(
     tracked.set(key, state);
     state.listeners.push(model.onDidChangeContent(() => {
       clearTimeout(state.timer);
+      monaco.editor.setModelMarkers(state.model, owner, []);
       state.timer = setTimeout(() => { void sync(state); }, 80);
     }), model.onWillDispose(() => release(state)));
     // Preserve close-before-reopen order when settings/root association change.
@@ -420,7 +628,7 @@ export function registerPolyglotLanguageProviders(
     try {
       const task = (async () => {
         if (!await sync(state) || cancelled || state.released) return null;
-        return bridge.request({ root: state.root, file: model.uri.fsPath, languageId: state.languageId, method, params: method === "completionItem/resolve" ? params : { textDocument: { uri: model.uri.toString() }, ...params }, requestId });
+        return bridge.request({ root: state.root, file: model.uri.fsPath, languageId: state.languageId, method, params: ["completionItem/resolve", "codeAction/resolve"].includes(method) ? params : { textDocument: { uri: model.uri.toString() }, ...params }, requestId });
       })();
       const result = await Promise.race([task, cancellation, new Promise<null>((resolve) => {
         timer = setTimeout(() => { cancel(); resolve(null); }, budget);
@@ -430,15 +638,57 @@ export function registerPolyglotLanguageProviders(
     finally { clearTimeout(timer); subscription?.dispose(); }
   };
 
-  for (const language of polyglotLanguages) {
-    disposables.push(monaco.languages.registerCompletionItemProvider(language.id, {
+  const isEntryLine = (languageId: string, text: string, lineNum: number): boolean => {
+    if (languageId === "python") return /^\s*def\s+main\s*\(/.test(text) || /^\s*if\s+__name__\s*==\s*['"]__main__['"]/.test(text);
+    if (languageId === "kotlin" || languageId === "swift") return /^\s*fun\s+main\s*\(/.test(text) || /^\s*@main\b/.test(text);
+    if (["rust", "zig", "v", "gleam"].includes(languageId)) return /^\s*(?:pub\s+)?fn\s+main\s*\(/.test(text);
+    if (languageId === "odin") return /^\s*main\s*::\s*proc\s*\(/.test(text);
+    if (languageId === "go") return /^\s*func\s+main\s*\(/.test(text);
+    if (languageId === "c" || languageId === "cpp" || languageId === "dart") return /^\s*(?:int|void|Future<void>)\s+main\s*\(/.test(text);
+    if (languageId === "csharp") return /^\s*(?:static\s+)?(?:void|int|async\s+Task(?:<int>)?)\s+Main\s*\(/.test(text) || /^\s*Console\.(?:WriteLine|Write)\s*\(/.test(text);
+    if (languageId === "lua") return /^\s*(?:local\s+)?function\s+main\s*\(/.test(text) || /^\s*main\s*\(\s*\)/.test(text);
+    if (languageId === "php") return /^\s*function\s+main\s*\(/.test(text) || (lineNum === 1 && /^\s*<\?php/.test(text));
+    if (languageId === "haskell") return /^main\s*=/.test(text);
+    if (languageId === "nim") return /^\s*when\s+isMainModule\s*:/.test(text);
+    if (languageId === "fsharp") return /^\s*\[<EntryPoint>\]/.test(text);
+    if (languageId === "groovy") return /^\s*(?:static\s+void\s+main|def\s+main)\s*\(/.test(text);
+    return false;
+  };
+
+  const updateSemanticLegend = (languageId: string, legend: any) => {
+    if (disposed || typeof monaco.languages.registerDocumentSemanticTokensProvider !== "function") return;
+    if (!Array.isArray(legend?.tokenTypes) || !legend.tokenTypes.length) return;
+    const normalized: Monaco.languages.SemanticTokensLegend = {
+      tokenTypes: [...legend.tokenTypes],
+      tokenModifiers: Array.isArray(legend.tokenModifiers) ? [...legend.tokenModifiers] : [],
+    };
+    const previous = semanticLegends.get(languageId);
+    if (previous && JSON.stringify(previous) === JSON.stringify(normalized)) return;
+    semanticLegends.set(languageId, normalized);
+    semanticRegistrations.get(languageId)?.dispose();
+    semanticRegistrations.set(languageId, monaco.languages.registerDocumentSemanticTokensProvider(languageId, {
+      getLegend: () => semanticLegends.get(languageId) || { tokenTypes: [], tokenModifiers: [] },
+      provideDocumentSemanticTokens: async (model, _lastResultId, token) => {
+        if (!semanticLegends.get(languageId)?.tokenTypes?.length) return null;
+        const result = await request(model, "textDocument/semanticTokens/full", {}, token, 5_000);
+        if (!result?.data?.length) return null;
+        return { resultId: result.resultId, data: Uint32Array.from(result.data) };
+      },
+      releaseDocumentSemanticTokens: () => undefined,
+    }));
+  };
+
+  const registerProvidersForLanguage = (languageId: string) => {
+    if (registeredProviderIds.has(languageId)) return;
+    registeredProviderIds.add(languageId);
+    disposables.push(monaco.languages.registerCompletionItemProvider(languageId, {
       triggerCharacters: [".", ":", ">", "$", "@"],
       provideCompletionItems: async (model, cursor, context, token) => {
         const version = model.getVersionId();
         const word = model.getWordUntilPosition(cursor);
         const range = { startLineNumber: cursor.lineNumber, startColumn: word.startColumn, endLineNumber: cursor.lineNumber, endColumn: word.endColumn };
         const before = model.getLineContent(cursor.lineNumber).slice(0, cursor.column - 1);
-        const local = fallbackSuggestions(language.id, model.getValue(), before);
+        const local = fallbackSuggestions(languageId, model.getValue(), before);
         const result = await request(model, "textDocument/completion", { position: lspPosition(cursor), context: { triggerKind: context.triggerKind + 1, triggerCharacter: context.triggerCharacter } }, token, 1_200);
         if (model.isDisposed() || model.getVersionId() !== version || token.isCancellationRequested) return { suggestions: [] };
         const items = Array.isArray(result) ? result : result?.items || [];
@@ -470,14 +720,14 @@ export function registerPolyglotLanguageProviders(
         return completionFromLsp(monaco, { ...original.item, ...resolved }, {}, item.range as Monaco.IRange) || item;
       },
     }));
-    disposables.push(monaco.languages.registerHoverProvider(language.id, {
+    disposables.push(monaco.languages.registerHoverProvider(languageId, {
       provideHover: async (model, cursor, token) => {
         const result = await request(model, "textDocument/hover", { position: lspPosition(cursor) }, token);
         const contents = documentation(result?.contents);
         return contents.length ? { contents, range: result.range ? lspRange(result.range) : undefined } : null;
       },
     }));
-    disposables.push(monaco.languages.registerDefinitionProvider(language.id, {
+    disposables.push(monaco.languages.registerDefinitionProvider(languageId, {
       provideDefinition: async (model, cursor, token) => {
         const result = await request(model, "textDocument/definition", { position: lspPosition(cursor) }, token);
         if (!result) return null;
@@ -488,26 +738,80 @@ export function registerPolyglotLanguageProviders(
         });
       },
     }));
-    disposables.push(monaco.languages.registerReferenceProvider(language.id, {
+    disposables.push(monaco.languages.registerReferenceProvider(languageId, {
       provideReferences: async (model, cursor, context, token) => {
         const result = await request(model, "textDocument/references", { position: lspPosition(cursor), context: { includeDeclaration: context.includeDeclaration } }, token);
         return (Array.isArray(result) ? result : []).filter((item) => item.uri && item.range).map((item) => ({ uri: monaco.Uri.parse(item.uri), range: lspRange(item.range) }));
       },
     }));
-    disposables.push(monaco.languages.registerDocumentFormattingEditProvider(language.id, {
+    disposables.push(monaco.languages.registerDocumentFormattingEditProvider(languageId, {
       provideDocumentFormattingEdits: async (model, options, token) => {
         const result = await request(model, "textDocument/formatting", { options: { tabSize: options.tabSize, insertSpaces: options.insertSpaces } }, token, 10_000);
         return Array.isArray(result) ? result.map(textEdit) : [];
       },
     }));
-    disposables.push(monaco.languages.registerDocumentSymbolProvider(language.id, {
+    if (typeof monaco.languages.registerDocumentRangeFormattingEditProvider === "function") {
+      disposables.push(monaco.languages.registerDocumentRangeFormattingEditProvider(languageId, {
+        provideDocumentRangeFormattingEdits: async (model, range, options, token) => {
+          const result = await request(model, "textDocument/rangeFormatting", { range: lspRangeFromMonaco(range), options: { tabSize: options.tabSize, insertSpaces: options.insertSpaces } }, token, 10_000);
+          return Array.isArray(result) ? result.map(textEdit) : [];
+        },
+      }));
+    }
+    if (typeof monaco.languages.registerCodeActionProvider === "function") {
+      disposables.push(monaco.languages.registerCodeActionProvider(languageId, {
+        provideCodeActions: async (model, range, context, token) => {
+          const lspDiagnostics = (context.markers || []).map((marker) => ({
+            range: lspRangeFromMonaco(marker),
+            severity: marker.severity === monaco.MarkerSeverity.Error ? 1 : marker.severity === monaco.MarkerSeverity.Warning ? 2 : marker.severity === monaco.MarkerSeverity.Hint ? 4 : 3,
+            code: marker.code,
+            source: marker.source,
+            message: marker.message,
+          }));
+          const result = await request(model, "textDocument/codeAction", {
+            range: lspRangeFromMonaco(range),
+            context: {
+              diagnostics: lspDiagnostics,
+              ...(context.only ? { only: [context.only] } : {}),
+              triggerKind: context.trigger,
+            },
+          }, token, 5_000);
+          const items = Array.isArray(result) ? result : [];
+          const actions: Monaco.languages.CodeAction[] = [];
+          for (const item of items) {
+            if (!item || typeof item.title !== "string" || item.disabled) continue;
+            const edit = lspWorkspaceEditToMonaco(monaco, item.edit);
+            if (!edit && !item.data) continue;
+            const action: Monaco.languages.CodeAction = {
+              title: item.title,
+              kind: item.kind,
+              diagnostics: context.markers,
+              isPreferred: Boolean(item.isPreferred),
+              ...(edit ? { edit } : {}),
+            };
+            resolvedCodeActions.set(action, { model, action: item });
+            actions.push(action);
+          }
+          return { actions, dispose: () => undefined };
+        },
+        resolveCodeAction: async (action, token) => {
+          if (action.edit) return action;
+          const original = resolvedCodeActions.get(action);
+          if (!original) return action;
+          const resolved = await request(original.model, "codeAction/resolve", original.action, token, 3_000);
+          const edit = resolved?.edit ? lspWorkspaceEditToMonaco(monaco, resolved.edit) : undefined;
+          return edit ? { ...action, edit } : action;
+        },
+      }));
+    }
+    disposables.push(monaco.languages.registerDocumentSymbolProvider(languageId, {
       provideDocumentSymbols: async (model, token) => {
         const result = await request(model, "textDocument/documentSymbol", {}, token);
         const mapSymbol = (item: any): Monaco.languages.DocumentSymbol => ({ name: item.name, detail: item.detail || "", kind: Math.max(0, (item.kind || 1) - 1), tags: item.tags || [], range: lspRange(item.range || item.location.range), selectionRange: lspRange(item.selectionRange || item.range || item.location.range), children: item.children?.map(mapSymbol) });
         return Array.isArray(result) ? result.map(mapSymbol) : [];
       },
     }));
-    disposables.push(monaco.languages.registerSignatureHelpProvider(language.id, {
+    disposables.push(monaco.languages.registerSignatureHelpProvider(languageId, {
       signatureHelpTriggerCharacters: ["(", ","],
       provideSignatureHelp: async (model, cursor, token) => {
         const result = await request(model, "textDocument/signatureHelp", { position: lspPosition(cursor) }, token);
@@ -516,30 +820,20 @@ export function registerPolyglotLanguageProviders(
       },
     }));
     if (typeof monaco.languages.registerCodeLensProvider === "function") {
-      disposables.push(monaco.languages.registerCodeLensProvider(language.id, {
+      disposables.push(monaco.languages.registerCodeLensProvider(languageId, {
         provideCodeLenses: (model) => {
           const lenses: Monaco.languages.CodeLens[] = [];
           const lines = model.getLinesContent();
           for (let i = 0; i < lines.length; i++) {
             const text = lines[i];
             const lineNum = i + 1;
-            let isEntry = false;
-            if (language.id === "python" && (/^\s*def\s+main\s*\(/.test(text) || /^\s*if\s+__name__\s*==\s*['"]__main__['"]/.test(text))) isEntry = true;
-            else if (language.id === "kotlin" && /^\s*fun\s+main\s*\(/.test(text)) isEntry = true;
-            else if (language.id === "rust" && /^\s*(?:pub\s+)?fn\s+main\s*\(/.test(text)) isEntry = true;
-            else if (language.id === "go" && /^\s*func\s+main\s*\(/.test(text)) isEntry = true;
-            else if ((language.id === "c" || language.id === "cpp") && /^\s*(?:int|void)\s+main\s*\(/.test(text)) isEntry = true;
-            else if (language.id === "csharp" && (/^\s*(?:static\s+)?(?:void|int|async\s+Task(?:<int>)?)\s+Main\s*\(/.test(text) || /^\s*Console\.(?:WriteLine|Write)\s*\(/.test(text))) isEntry = true;
-            else if (language.id === "lua" && (/^\s*(?:local\s+)?function\s+main\s*\(/.test(text) || /^\s*main\s*\(\s*\)/.test(text))) isEntry = true;
-            else if (language.id === "php" && (/^\s*function\s+main\s*\(/.test(text) || (lineNum === 1 && /^\s*<\?php/.test(text)))) isEntry = true;
-
-            if (isEntry) {
+            if (isEntryLine(languageId, text, lineNum)) {
               lenses.push({
                 range: new monaco.Range(lineNum, 1, lineNum, 1),
                 command: {
                   id: "kiwi.runPolyglotLens",
                   title: "▶ Run",
-                  arguments: [model.uri.fsPath, language.id],
+                  arguments: [model.uri.fsPath, languageId],
                 },
               });
             }
@@ -548,6 +842,13 @@ export function registerPolyglotLanguageProviders(
         },
       }));
     }
+  };
+
+  for (const language of allPolyglotLanguages()) {
+    registerProvidersForLanguage(language.id);
+  }
+  for (const language of allSourceLanguages()) {
+    if (language.custom) registerProvidersForLanguage(language.id);
   }
 
   if (bridge) disposables.push({ dispose: bridge.onDiagnostics((payload) => {
@@ -561,7 +862,7 @@ export function registerPolyglotLanguageProviders(
     if (!state || state.released || languageModelPathKey(state.root) !== languageModelPathKey(payload.root) || state.languageId !== payload.languageId) return;
     // A didChange is queued after a keystroke. Avoid reattaching old diagnostics
     // to text that the server has not seen yet.
-    if (state.model.getVersionId() !== state.syncedVersion) return;
+    if (state.model.getVersionId() !== state.syncedVersion || (payload.modelVersion !== undefined && payload.modelVersion !== state.model.getVersionId())) return;
     monaco.editor.setModelMarkers(state.model, owner, (payload.diagnostics || []).map((item: any): Monaco.editor.IMarkerData => ({
       ...lspRange(item.range), message: String(item.message || ""),
       severity: item.severity === 1 ? monaco.MarkerSeverity.Error : item.severity === 2 ? monaco.MarkerSeverity.Warning : item.severity === 4 ? monaco.MarkerSeverity.Hint : monaco.MarkerSeverity.Info,
@@ -570,6 +871,8 @@ export function registerPolyglotLanguageProviders(
     })));
   }) });
   if (bridge) disposables.push({ dispose: bridge.onStatus((payload) => {
+    const legend = (payload as any)?.capabilities?.semanticTokensProvider?.legend;
+    if (legend?.tokenTypes?.length) updateSemanticLegend(payload.languageId, legend);
     if (payload.available || !["stopped", "error", "missing", "disabled"].includes(payload.status)) return;
     for (const state of tracked.values()) {
       if (state.root !== payload.root || state.languageId !== payload.languageId) continue;
@@ -584,10 +887,29 @@ export function registerPolyglotLanguageProviders(
 
   return {
     refreshModels(force = true) { if (!disposed) monaco.editor.getModels().forEach((model) => { track(model, force); }); },
+    syncCustomLanguages(definitions) {
+      if (disposed) return;
+      setCustomLanguages(definitions);
+      syncAllMonacoGrammars();
+      for (const lang of allSourceLanguages()) {
+        if (lang.externalServer || lang.custom) registerProvidersForLanguage(lang.id);
+      }
+      for (const model of monaco.editor.getModels()) {
+        if (model.uri.scheme === "file" && typeof monaco.editor.setModelLanguage === "function") {
+          const nextId = editorLanguageFromPath(model.uri.fsPath);
+          if (nextId && nextId !== model.getLanguageId()) {
+            monaco.editor.setModelLanguage(model, nextId);
+          }
+        }
+        track(model, true);
+      }
+    },
     dispose() {
       if (disposed) return;
       disposed = true;
       [...tracked.values()].forEach(release);
+      semanticRegistrations.forEach((item) => item.dispose());
+      semanticRegistrations.clear();
       disposables.forEach((item) => item.dispose());
     },
   };

@@ -359,6 +359,17 @@ export function findJavaScriptSyntaxProblems(source: string, languageId = "types
         continue;
       }
       if (ch === "$" && next === "{") {
+        // Check for empty template interpolation `${}`
+        if (text[index + 2] === "}") {
+          problems.push({
+            line,
+            column,
+            length: 3,
+            kind: "invalid-syntax",
+            message: "Leerer Template-Ausdruck „${}“ ist nicht zulässig.",
+            severity: "error",
+          });
+        }
         templateBraceStack.push(bracketStack.length);
         bracketStack.push({ char: "{", line, column: column + 1 });
         state = "code";
@@ -557,13 +568,15 @@ export function findJavaScriptSyntaxProblems(source: string, languageId = "types
     }
 
     // Common syntax errors
-    if (ch === "=" && next === "=" && text[index + 2] === "=" && text[index + 3] === "=") {
+    if ((ch === "=" || ch === "!") && next === "=" && text[index + 2] === "=" && text[index + 3] === "=") {
+      const op = `${ch}===`;
+      const fixed = `${ch}==`;
       problems.push({
         line,
         column,
         length: 4,
         kind: "invalid-syntax",
-        message: "Ungültiger Operator „====“; meintest du „===“?",
+        message: `Ungültiger Operator „${op}“; meintest du „${fixed}“?`,
         severity: "error",
       });
       advance(ch);

@@ -152,6 +152,108 @@ const SERVER_CATALOG = [
     docsUrl: "https://github.com/DanielGavin/ols",
     installHint: "OLS kompilieren oder Binary herunterladen und zum PATH hinzufügen.",
   },
+  {
+    id: "haskell", name: "Haskell Language Server", languages: [{ id: "haskell", name: "Haskell" }],
+    command: "haskell-language-server-wrapper", args: ["--lsp"],
+    docsUrl: "https://haskell-language-server.readthedocs.io/",
+    installHint: "Haskell Language Server über GHCup (`ghcup install hls`) installieren.",
+  },
+  {
+    id: "ocaml", name: "OCaml LSP Server", languages: [{ id: "ocaml", name: "OCaml" }],
+    command: "ocamllsp", args: [],
+    docsUrl: "https://github.com/ocaml/ocaml-lsp",
+    installHint: "`opam install ocaml-lsp-server` ausführen.",
+  },
+  {
+    id: "fsharp", name: "FsAutoComplete (F#)", languages: [{ id: "fsharp", name: "F#" }],
+    command: "fsautocomplete", args: ["--adaptive-lsp-server-enabled"],
+    docsUrl: "https://github.com/ionide/FsAutoComplete",
+    installHint: "`dotnet tool install --global fsautocomplete` ausführen.",
+  },
+  {
+    id: "clojure", name: "Clojure LSP", languages: [{ id: "clojure", name: "Clojure" }],
+    command: "clojure-lsp", args: [],
+    docsUrl: "https://clojure-lsp.io/installation/",
+    installHint: "clojure-lsp Binary herunterladen oder über Paketmanager installieren.",
+  },
+  {
+    id: "erlang", name: "Erlang LS", languages: [{ id: "erlang", name: "Erlang" }],
+    command: "erlang_ls", args: [],
+    docsUrl: "https://erlang-ls.github.io/",
+    installHint: "erlang_ls bauen oder über Paketmanager installieren.",
+  },
+  {
+    id: "nim", name: "Nim Language Server", languages: [{ id: "nim", name: "Nim" }],
+    command: "nimlangserver", args: [],
+    docsUrl: "https://github.com/nim-lang/langserver",
+    installHint: "`nimble install nimlangserver` ausführen.",
+  },
+  {
+    id: "julia", name: "Julia LanguageServer.jl", languages: [{ id: "julia", name: "Julia" }],
+    command: "julia", args: ["--startup-file=no", "--history-file=no", "-e", "using LanguageServer; runserver()"],
+    docsUrl: "https://github.com/julia-vscode/LanguageServer.jl",
+    installHint: "In Julia `using Pkg; Pkg.add(\"LanguageServer\")` ausführen.",
+  },
+  {
+    id: "v", name: "V Language Server (vls)", languages: [{ id: "v", name: "V" }],
+    command: "vls", args: [],
+    docsUrl: "https://github.com/vlang/vls",
+    installHint: "V Language Server bauen oder über `v install` bereitstellen.",
+  },
+  {
+    id: "gleam", name: "Gleam Language Server", languages: [{ id: "gleam", name: "Gleam" }],
+    command: "gleam", args: ["lsp"],
+    docsUrl: "https://gleam.run/getting-started/installing/",
+    installHint: "Gleam CLI installieren; `gleam lsp` ist direkt enthalten.",
+  },
+  {
+    id: "solidity", name: "Solidity Language Server", languages: [{ id: "solidity", name: "Solidity" }],
+    command: "nomicfoundation-solidity-language-server", args: ["--stdio"], npmPackage: "@nomicfoundation/solidity-language-server",
+    docsUrl: "https://github.com/NomicFoundation/hardhat-vscode",
+    installHint: "npm install --global @nomicfoundation/solidity-language-server ausführen.",
+  },
+  {
+    id: "nix", name: "nil (Nix Language Server)", languages: [{ id: "nix", name: "Nix" }],
+    command: "nil", args: [],
+    docsUrl: "https://github.com/oxalica/nil",
+    installHint: "`nix profile install nixpkgs#nil` ausführen oder Binary zum PATH hinzufügen.",
+  },
+  {
+    id: "groovy", name: "Groovy Language Server", languages: [{ id: "groovy", name: "Groovy" }],
+    command: "groovy-language-server", args: [],
+    docsUrl: "https://github.com/GroovyLanguageServer/groovy-language-server",
+    installHint: "Groovy Language Server bauen und im PATH bereitstellen.",
+  },
+  {
+    id: "yaml", name: "YAML Language Server", languages: [{ id: "yaml", name: "YAML" }],
+    command: "yaml-language-server", args: ["--stdio"], npmPackage: "yaml-language-server",
+    docsUrl: "https://github.com/redhat-developer/yaml-language-server",
+    installHint: "npm install --global yaml-language-server ausführen.",
+  },
+  {
+    id: "dockerfile", name: "Dockerfile Language Server", languages: [{ id: "dockerfile", name: "Dockerfile" }],
+    command: "docker-langserver", args: ["--stdio"], npmPackage: "dockerfile-language-server-nodejs",
+    docsUrl: "https://github.com/rcjsuen/dockerfile-language-server-nodejs",
+    installHint: "npm install --global dockerfile-language-server-nodejs ausführen.",
+  },
+  {
+    id: "toml", name: "Taplo (TOML Language Server)", languages: [{ id: "toml", name: "TOML" }],
+    command: "taplo", args: ["lsp", "stdio"],
+    docsUrl: "https://taplo.tamasfe.dev/",
+    installHint: "`cargo install taplo-cli --features lsp` oder Binary von taplo herunterladen.",
+  },
+  {
+    id: "vue", name: "Vue Language Server (Volar)", languages: [{ id: "vue", name: "Vue" }],
+    command: "vue-language-server", args: ["--stdio"], npmPackage: "@vue/language-server",
+    docsUrl: "https://github.com/vuejs/language-tools",
+    installHint: "In Kiwi lokal installieren oder npm install --global @vue/language-server ausführen.",
+  },
+  {
+    id: "svelte", name: "Svelte Language Server", languages: [{ id: "svelte", name: "Svelte" }],
+    command: "svelteserver", args: ["--stdio"], npmPackage: "svelte-language-server",
+    docsUrl: "https://github.com/sveltejs/language-tools/tree/master/packages/language-server",
+    installHint: "In Kiwi lokal installieren oder npm install --global svelte-language-server ausführen.",
+  },
 ];
 
 function serverForLanguage(languageId) {

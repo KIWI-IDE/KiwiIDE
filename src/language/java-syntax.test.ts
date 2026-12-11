@@ -122,4 +122,14 @@ describe("instant Java syntax check", () => {
     expect(problems.map((problem) => problem.kind)).toEqual(["mismatched-bracket"]);
     expect(problems[0]).toMatchObject({ line: 2, column: 3 });
   });
+
+  it("detects empty/multi-character char literals and strict equality ===/!== while accepting valid escapes", () => {
+    expect(clean("char a = '\\n';\nchar b = '\\u0041';\nchar c = '\\123';\n")).toEqual([]);
+    const empty = clean("char a = '';\n");
+    expect(empty.some((p) => p.kind === "invalid-char-literal")).toBe(true);
+    const multi = clean("char a = 'ab';\n");
+    expect(multi.some((p) => p.kind === "invalid-char-literal")).toBe(true);
+    const eq = clean("if (a === b || c !== d) {}\n");
+    expect(eq.filter((p) => p.kind === "invalid-syntax")).toHaveLength(2);
+  });
 });

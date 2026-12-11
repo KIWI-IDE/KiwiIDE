@@ -1,4 +1,3 @@
-import { CodeToGetter } from "./components/CodeToGetter";
 import { selectionForProblem } from "./editor/problem-selection";
 import type { BeforeMount, OnMount } from "@monaco-editor/react";
 import {
@@ -117,6 +116,7 @@ import type {
   ModuleSpec,
   OpenFile,
   BuildProfile,
+  CustomLanguageDefinition,
   PanelView,
   ProjectTaskComment,
   ProjectInfo,
@@ -176,17 +176,16 @@ import {
 import { findTheme, monacoThemeId, resolveTokenColors, resolveWorkbenchColors, themes } from "./themes";
 import { javaLanguageDefinition, javaKeywords, javaKeywordScope } from "./language/java-tokenizer";
 import { HTTP_LANGUAGE_ID, installHttpLanguage } from "./language/http-language";
+import { CopyTestFailureButton } from './components/CopyTestFailureButton';
 import { installBuildFileCompletion } from "./language/build-completion";
 import { CompletionStatus } from "./components/CompletionStatus";
-import { MacroManager } from "./components/MacroManager";
-import { StructuralSearchView } from "./components/StructuralSearchView";
-import { GitHubActionsView } from "./git/GitHubActionsView";
 import { EditorMacroRecorder, type EditorMacro, type MacroStep } from "./editor/editor-macros";
 import type { DependencyAdviceOptions } from "./types";
 import { parseHttpFile, requestAtLine, type HttpRequestDefinition } from "./language/http-file";
 import { findCodeSyntaxProblems, type SyntaxProblem } from "./language/syntax-router";
 import { findJavaTestTargets, type JavaTestTarget } from "./language/java-tests";
-import { resolveJavaGutterAction, toggleJavaLineBreakpoint } from "./debug/breakpoint-gutter";
+import { findPolyglotTestTargets } from "./language/polyglot-tests";
+import { isDebuggableLanguage, resolveEditorGutterAction, toggleJavaLineBreakpoint } from "./debug/breakpoint-gutter";
 import { findDebugModule } from "./debug/debug-launch";
 import { matchesShortcut, resolveKeybindings } from "./keybindings";
 import { hasOpenTernary, needsStatementSemicolon, parseJavaMembers } from "./language/java-completion";
@@ -319,12 +318,6 @@ import {
   type CustomTemplate,
 } from "./language/custom-templates";
 import { createSettingsBundle, mergeLayouts, readSettingsBundle } from "./settings-transfer";
-import { ProjectWizard } from "./components/ProjectWizard";
-import { DependencyDialog } from "./components/DependencyDialog";
-import { DependencyEditor } from "./components/DependencyEditor";
-import { MarkdownPreview } from "./components/MarkdownPreview";
-import { DeployDialog } from "./components/DeployDialog";
-import { RunConfigurationDialog } from "./components/RunConfigurationDialog";
 import { LazyTerminalScreen as TerminalScreen } from "./components/LazyTerminalScreen";
 import {
   applyLspWorkspaceEdit,
@@ -338,24 +331,35 @@ import {
 } from "./language/monaco-lsp";
 import { acceptsDependencies, buildFileLabel } from "./language/build-files";
 import { registerPolyglotLanguageProviders } from "./language/polyglot-monaco";
-import { isPolyglotLanguage, languageDisplayName, sourceLanguage } from "./language/language-catalog";
+import { isPolyglotLanguage, languageDisplayName, setCustomLanguages } from "./language/language-catalog";
 import { getProjectNewTemplates, type ProjectNewItem } from "./language/project-templates";
 import { generateJavaMembers, type JavaGenerationKind } from "./language/java-code-generation";
-import { GenerateMembersDialog } from "./components/GenerateMembersDialog";
-import { ProjectStructureDialog } from "./components/ProjectStructureDialog";
-import { JavaNavigationPanel } from "./components/JavaNavigationPanel";
-import { GitHubSignInDialog } from "./components/GitHubSignInDialog";
-import { ChangeSignatureDialog } from "./components/ChangeSignatureDialog";
-import { JavaRefactorPreview } from "./components/JavaRefactorPreview";
-import { UnusedPrivatePanel } from "./components/UnusedPrivatePanel";
-import { WebPreviewPanel } from "./components/WebPreviewPanel";
-import { NpmPackageManager } from "./components/NpmPackageManager";
-import { DatabaseBrowser } from "./components/DatabaseBrowser";
-import { DockerPanel } from "./components/DockerPanel";
-import { GitGraphView } from "./components/GitGraphView";
-import { ScratchpadPanel } from "./components/ScratchpadPanel";
 import { relativePathBreadcrumbs, enclosingCodeSymbol } from "./language/code-breadcrumbs";
 import { BuildToolIcon } from "./components/BuildToolIcon";
+
+const CodeToGetter = lazy(() => import("./components/CodeToGetter").then((m) => ({ default: m.CodeToGetter })));
+const MacroManager = lazy(() => import("./components/MacroManager").then((m) => ({ default: m.MacroManager })));
+const StructuralSearchView = lazy(() => import("./components/StructuralSearchView").then((m) => ({ default: m.StructuralSearchView })));
+const GitHubActionsView = lazy(() => import("./git/GitHubActionsView").then((m) => ({ default: m.GitHubActionsView })));
+const ProjectWizard = lazy(() => import("./components/ProjectWizard").then((m) => ({ default: m.ProjectWizard })));
+const DependencyDialog = lazy(() => import("./components/DependencyDialog").then((m) => ({ default: m.DependencyDialog })));
+const DependencyEditor = lazy(() => import("./components/DependencyEditor").then((m) => ({ default: m.DependencyEditor })));
+const MarkdownPreview = lazy(() => import("./components/MarkdownPreview").then((m) => ({ default: m.MarkdownPreview })));
+const DeployDialog = lazy(() => import("./components/DeployDialog").then((m) => ({ default: m.DeployDialog })));
+const RunConfigurationDialog = lazy(() => import("./components/RunConfigurationDialog").then((m) => ({ default: m.RunConfigurationDialog })));
+const GenerateMembersDialog = lazy(() => import("./components/GenerateMembersDialog").then((m) => ({ default: m.GenerateMembersDialog })));
+const ProjectStructureDialog = lazy(() => import("./components/ProjectStructureDialog").then((m) => ({ default: m.ProjectStructureDialog })));
+const JavaNavigationPanel = lazy(() => import("./components/JavaNavigationPanel").then((m) => ({ default: m.JavaNavigationPanel })));
+const GitHubSignInDialog = lazy(() => import("./components/GitHubSignInDialog").then((m) => ({ default: m.GitHubSignInDialog })));
+const ChangeSignatureDialog = lazy(() => import("./components/ChangeSignatureDialog").then((m) => ({ default: m.ChangeSignatureDialog })));
+const JavaRefactorPreview = lazy(() => import("./components/JavaRefactorPreview").then((m) => ({ default: m.JavaRefactorPreview })));
+const UnusedPrivatePanel = lazy(() => import("./components/UnusedPrivatePanel").then((m) => ({ default: m.UnusedPrivatePanel })));
+const WebPreviewPanel = lazy(() => import("./components/WebPreviewPanel").then((m) => ({ default: m.WebPreviewPanel })));
+const NpmPackageManager = lazy(() => import("./components/NpmPackageManager").then((m) => ({ default: m.NpmPackageManager })));
+const DatabaseBrowser = lazy(() => import("./components/DatabaseBrowser").then((m) => ({ default: m.DatabaseBrowser })));
+const DockerPanel = lazy(() => import("./components/DockerPanel").then((m) => ({ default: m.DockerPanel })));
+const GitGraphView = lazy(() => import("./components/GitGraphView").then((m) => ({ default: m.GitGraphView })));
+const ScratchpadPanel = lazy(() => import("./components/ScratchpadPanel").then((m) => ({ default: m.ScratchpadPanel })));
 import { branchKey, buildProjectNodes, taskGroupKey, usefulConfigurations } from "./build/build-tree";
 import { adoptProjectStates, persistProjectStates } from "./editor/editor-state-store";
 import { mergeProjectList, sameProjectRoot, readinessLabel, type ProjectReadiness } from "./projects/project-list";
@@ -774,6 +778,37 @@ function IdeApp() {
   const [languageStatus, setLanguageStatus] = useState<"idle" | "starting" | "indexing" | "ready" | "missing" | "error">("idle");
   const [languageDetail, setLanguageDetail] = useState("");
   const [languageDiagnostics, setLanguageDiagnostics] = useState<Record<string, any[]>>({});
+  const [workerDiagnostics, setWorkerDiagnostics] = useState<Record<string, Diagnostic[]>>({});
+  const [linterDiagnostics, setLinterDiagnostics] = useState<Record<string, Diagnostic[]>>({});
+  const runPolyglotLint = useCallback(async (root: string, filePath: string, languageId: string) => {
+    if (!root || !window.kiwi?.polyglot?.lint || !isPolyglotLanguage(languageId)) return;
+    if (!["python", "rust", "go", "javascript", "typescript", "javascriptreact", "typescriptreact", "vue", "svelte"].includes(languageId)) return;
+    try {
+      const result = await window.kiwi.polyglot.lint({ root, file: filePath, language: languageId });
+      setLinterDiagnostics((current) => {
+        const next = { ...current };
+        if (!result?.diagnostics?.length) {
+          if (!(filePath in next)) return current;
+          delete next[filePath];
+        } else {
+          next[filePath] = result.diagnostics.map((d) => ({
+            path: filePath,
+            line: d.line,
+            column: d.column,
+            endLine: d.endLine,
+            endColumn: d.endColumn,
+            severity: d.severity,
+            source: d.source,
+            message: d.message,
+          }));
+        }
+        return next;
+      });
+    } catch {
+      // Optional linter tools fail silently when absent or unconfigured.
+    }
+  }, []);
+  const [workspaceCustomLanguages, setWorkspaceCustomLanguages] = useState<CustomLanguageDefinition[]>([]);
   languageDiagnosticsRef.current = languageDiagnostics;
   const [debugStatus, setDebugStatus] = useState("stopped");
   const [debugOutput, setDebugOutput] = useState("");
@@ -847,6 +882,7 @@ function IdeApp() {
   const explorerSubmenuTimerRef = useRef<number | null>(null);
   const languageProviderRef = useRef<JavaLanguageController | null>(null);
   const polyglotProviderRef = useRef<ReturnType<typeof registerPolyglotLanguageProviders> | null>(null);
+  const workerMarkerListenerRef = useRef<{ dispose: () => void } | null>(null);
   const refactorPreviewRef = useRef<{
     items: WorkspaceEditPreviewItem[];
     resolve: (confirmed: boolean) => void;
@@ -940,7 +976,7 @@ function IdeApp() {
   const bookmarkDecorations = useRef<string[]>([]);
   const coverageDecorations = useRef<string[]>([]);
   const regionDecorations = useRef<string[]>([]);
-  const activeTestRun = useRef<{ target?: string; automaticRetry: boolean } | null>(null);
+  const activeTestRun = useRef<{ target?: string | string[]; automaticRetry: boolean } | null>(null);
   const activeJavaActionRef = useRef<JavaAction | null>(null);
   /** The tail of the build output, and the run folded out of it so far. */
   const testProgressStream = useRef(NO_TEST_PROGRESS);
@@ -1036,10 +1072,93 @@ function IdeApp() {
 
   const activeFile = openFiles.find((file) => file.path === activePath) || null;
   const activeEditorLanguage = activeFile?.language || projectInfo.language || "java";
+  const liveContentsRef = useRef<Map<string, string>>(new Map());
+  const keystrokeSyncTimerRef = useRef<number | null>(null);
+  const liveFileContent = useCallback((file: Pick<OpenFile, "path" | "content">): string => {
+    return liveContentsRef.current.get(file.path.toLocaleLowerCase()) ?? file.content;
+  }, []);
+  const liveOpenFilesSnapshot = useCallback((): OpenFile[] => {
+    const live = liveContentsRef.current;
+    const current = currentSessionRef.current.files;
+    if (live.size === 0) return current;
+    let changed = false;
+    const next = current.map((file) => {
+      const buffered = live.get(file.path.toLocaleLowerCase());
+      if (buffered === undefined || buffered === file.content) return file;
+      changed = true;
+      return { ...file, content: buffered, preview: false };
+    });
+    return changed ? next : current;
+  }, []);
+  const flushLiveContents = useCallback((onlyPath?: string) => {
+    if (!onlyPath && keystrokeSyncTimerRef.current) {
+      window.clearTimeout(keystrokeSyncTimerRef.current);
+      keystrokeSyncTimerRef.current = null;
+    }
+    const live = liveContentsRef.current;
+    if (live.size === 0) return;
+    const targetKey = onlyPath?.toLocaleLowerCase();
+    const apply = (files: OpenFile[]) => {
+      let changed = false;
+      const next = files.map((item) => {
+        const key = item.path.toLocaleLowerCase();
+        if (targetKey && key !== targetKey) return item;
+        const buffered = live.get(key);
+        if (buffered === undefined || (buffered === item.content && !item.preview)) return item;
+        changed = true;
+        return { ...item, content: buffered, preview: false };
+      });
+      return changed ? next : files;
+    };
+    const nextSnapshot = apply(currentSessionRef.current.files);
+    if (nextSnapshot !== currentSessionRef.current.files) {
+      currentSessionRef.current = { ...currentSessionRef.current, files: nextSnapshot };
+    }
+    setOpenFiles((files) => apply(files));
+  }, []);
   const [polyglotStatus, setPolyglotStatus] = useState<Record<string, { status: string; reason?: string; available: boolean }>>({});
+  const [analysisStates,setAnalysisStates] = useState<Record<string,string>>({});
+  const effectiveCustomLanguages = useMemo(() => [
+    ...(ideSettings?.customLanguages || []),
+    ...workspaceCustomLanguages,
+  ], [ideSettings?.customLanguages, workspaceCustomLanguages]);
+  const effectiveCustomLanguagesRef = useRef<CustomLanguageDefinition[]>([]);
+  effectiveCustomLanguagesRef.current = effectiveCustomLanguages;
+  useEffect(() => {
+    let active = true;
+    if (!workspaceRoot || !window.kiwi?.file) {
+      setWorkspaceCustomLanguages([]);
+      return;
+    }
+    window.kiwi.file.read(joinPath(workspaceRoot, ".kiwi/languages.json"))
+      .then((raw) => {
+        if (!active) return;
+        const parsed = JSON.parse(raw);
+        const list = Array.isArray(parsed) ? parsed : Array.isArray(parsed?.languages) ? parsed.languages : [];
+        setWorkspaceCustomLanguages(list);
+      })
+      .catch(() => { if (active) setWorkspaceCustomLanguages([]); });
+    return () => { active = false; };
+  }, [workspaceRoot]);
+  useEffect(() => {
+    setCustomLanguages(effectiveCustomLanguages);
+    polyglotProviderRef.current?.syncCustomLanguages(effectiveCustomLanguages);
+    setOpenFiles((current) => {
+      let changed = false;
+      const next = current.map((file) => {
+        const mapped = languageFromPath(file.path);
+        if (mapped && mapped !== file.language) {
+          changed = true;
+          return { ...file, language: mapped };
+        }
+        return file;
+      });
+      return changed ? next : current;
+    });
+  }, [effectiveCustomLanguages]);
   useEffect(() => {
     polyglotProviderRef.current?.refreshModels();
-  }, [workspaceRoot, JSON.stringify(ideSettings?.languageServers || {})]);
+  }, [workspaceRoot, JSON.stringify(ideSettings?.languageServers || {}), JSON.stringify(effectiveCustomLanguages)]);
   useEffect(() => {
     if (!window.kiwi?.polyglot) return;
     const removeStatus = window.kiwi.polyglot.onStatus((payload) => {
@@ -1048,6 +1167,9 @@ function IdeApp() {
     });
     const removeDiagnostics = window.kiwi.polyglot.onDiagnostics((payload) => {
       if (payload.root !== workspaceRootRef.current) return;
+      const model=monacoRef.current?.editor.getModels().find(model=>samePath(model.uri.fsPath,fileFromUri(payload.uri)));
+      if (payload.modelVersion!==undefined && model && model.getVersionId()!==payload.modelVersion) return;
+      setAnalysisStates(current=>({...current,[payload.uri]:payload.analysisState || 'ready'}));
       setLanguageDiagnostics((current) => ({ ...current, [payload.uri]: payload.diagnostics || [] }));
     });
     const removeOutput = window.kiwi.polyglot.onOutput((payload) => {
@@ -1060,6 +1182,12 @@ function IdeApp() {
       setRunning(false);
       setLastProcessExitCode(payload.code);
       if (payload.operationId) completeOperation(payload.operationId);
+      if (payload.action === 'test') {
+        setTestProgress(current=>({...current,running:false}));
+        activeTestRun.current=null;
+        void window.kiwi!.tests.results(payload.root).then(reports=>{if(payload.root!==workspaceRootRef.current)return null;setTestReports(reports);const cases=reports.flatMap(report=>report.cases);setTestProgress(current=>({...current,running:false,total:cases.length,completed:cases.length,passed:cases.filter(test=>test.status==='passed').length,failed:cases.filter(test=>test.status==='failed').length,skipped:cases.filter(test=>test.status==='skipped').length}));return window.kiwi!.tests.history(payload.root);}).then(history=>{if(history&&payload.root===workspaceRootRef.current){setTestHistory(history.runs);setFlakyTests(history.flaky);}}).catch(error=>toast(String(error),'error'));
+        void window.kiwi!.tests.discover(payload.root).then(suites=>{if(payload.root===workspaceRootRef.current)setTestSuites(suites);}).catch(error=>toast(String(error),'error'));
+      }
     });
     return () => { removeStatus(); removeDiagnostics(); removeOutput(); removeExit(); };
   }, []);
@@ -1099,12 +1227,24 @@ function IdeApp() {
    * keystroke renders first and these follow when there is room.
    */
   const [settledContent, setSettledContent] = useState("");
+  const lastSettledPathRef = useRef<string | null>(null);
   useEffect(() => {
-    const handle = window.setTimeout(() => setSettledContent(activeFile?.content ?? ""), 250);
+    const currentPath = activeFile?.path ?? null;
+    const content = activeFile?.content ?? "";
+    if (lastSettledPathRef.current !== currentPath) {
+      lastSettledPathRef.current = currentPath;
+      setSettledContent(content);
+      return;
+    }
+    const handle = window.setTimeout(() => setSettledContent(content), 250);
     return () => window.clearTimeout(handle);
-  }, [activeFile?.content]);
+  }, [activeFile?.path, activeFile?.content]);
   const javaBreadcrumb = useMemo(
     () => activeFile?.language === "java" ? javaBreadcrumbParts(settledContent, cursor.line) : null,
+    [activeFile?.language, cursor.line, settledContent],
+  );
+  const codeBreadcrumbSymbol = useMemo(
+    () => (activeFile && activeFile.language !== "java" ? enclosingCodeSymbol(settledContent, cursor.line, activeFile.language) : null),
     [activeFile?.language, cursor.line, settledContent],
   );
   // Grouped once per project rather than once for the whole build. The root
@@ -1643,6 +1783,33 @@ function IdeApp() {
     };
   }, []);
 
+  // Preload Monaco core & workers in the background once the initial workbench
+  // or project hub is on screen so opening the first file feels instant without
+  // blocking first paint.
+  useEffect(() => {
+    if (import.meta.env.VITEST) return;
+    let cancelled = false;
+    const warm = () => {
+      if (!cancelled) void import("./monaco-setup");
+    };
+    const idleApi = window as unknown as {
+      requestIdleCallback?: (cb: () => void, options?: { timeout: number }) => number;
+      cancelIdleCallback?: (id: number) => void;
+    };
+    if (typeof idleApi.requestIdleCallback === "function") {
+      const idleId = idleApi.requestIdleCallback(warm, { timeout: 1500 });
+      return () => {
+        cancelled = true;
+        idleApi.cancelIdleCallback?.(idleId);
+      };
+    }
+    const timer = window.setTimeout(warm, 900);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, []);
+
   // Tool-window placement is workbench state, not an editor-buffer setting.
   // Keep it per project even when restoring tabs has been disabled.
   useEffect(() => {
@@ -1685,7 +1852,7 @@ function IdeApp() {
     // shorter list written back over it.
     if (restoreIncomplete.current) return;
     const persist = () => {
-      const session = currentSessionRef.current;
+      const session = { ...currentSessionRef.current, files: liveOpenFilesSnapshot() };
       /*
        * Drafts on every write, not only on unload.
        *
@@ -1768,7 +1935,7 @@ function IdeApp() {
     const persistForUpdate = (event: Event) => {
       const detail = (event as CustomEvent<{ version?: string; failures?: string[] }>).detail;
       try {
-        const session = currentSessionRef.current;
+        const session = { ...currentSessionRef.current, files: liveOpenFilesSnapshot() };
         const key = `kiwi.update.recovery.v1:${workspaceRoot}`;
         const serialized = JSON.stringify({
           version: 1,
@@ -1965,8 +2132,9 @@ function IdeApp() {
     () => parseBuildReport(output, {
       running: running && lastJavaAction === "build",
       exitCode: lastProcessExitCode,
+      workspaceRoot,
     }),
-    [lastJavaAction, lastProcessExitCode, output, running],
+    [lastJavaAction, lastProcessExitCode, output, running, workspaceRoot],
   );
   const buildOutputGroups = useMemo(() => groupBuildOutputByModule(buildReport.raw), [buildReport.raw]);
   useEffect(() => {
@@ -2007,7 +2175,9 @@ function IdeApp() {
           ? monaco.MarkerSeverity.Error
           : monaco.MarkerSeverity.Warning,
         source: `${buildReport.tool} Build`,
-        message: `${explainJavaDiagnostic(diagnostic)}\n\n${diagnostic.message}`,
+        message: /\.java$/i.test(diagnostic.path)
+          ? `${explainJavaDiagnostic(diagnostic)}\n\n${diagnostic.message}`
+          : diagnostic.message,
       })));
     }
   }, [activeBuildDiagnostics, buildReport.tool]);
@@ -2064,28 +2234,64 @@ function IdeApp() {
     return () => window.clearTimeout(handle);
   }, [openFiles]);
 
+  const activeWorkerDiagnostics = useMemo(() => {
+    const openList = openFiles.map((file) => file.path);
+    return Object.entries(workerDiagnostics).flatMap(([diagPath, items]) => {
+      const openMatch = openList.find((path) => samePath(path, diagPath));
+      if (!openMatch) return [];
+      const hasLsp = Object.keys(languageDiagnostics).some((uri) => samePath(fileFromUri(uri), openMatch));
+      if (hasLsp) return [];
+      return items.map((item) => ({ ...item, path: openMatch }));
+    });
+  }, [languageDiagnostics, openFiles, workerDiagnostics]);
+
+  const syntaxCacheRef = useRef<Map<string, { fingerprint: string; language: string; problems: SyntaxProblem[] }>>(new Map());
   const javaSyntaxProblems = useMemo(() => {
     const byPath = new Map<string, SyntaxProblem[]>();
-    for (const file of openFiles) {
-      const problems = findCodeSyntaxProblems(file.language, file.content);
+    const activePaths = new Set<string>();
+    const cache = syntaxCacheRef.current;
+    for (const file of settledFileContents) {
+      const hasFileLspDiagnostics = Object.keys(languageDiagnostics).some((uri) => samePath(fileFromUri(uri), file.path));
+      if ((polyglotStatus[file.language]?.available && hasFileLspDiagnostics) || (file.language === "java" && languageStatus === "ready" && hasFileLspDiagnostics)) continue;
+      activePaths.add(file.path);
+      const fingerprint = contentFingerprint(file.content);
+      const langKey = `${file.language}:${effectiveCustomLanguages.length}`;
+      const cached = cache.get(file.path);
+      let problems: SyntaxProblem[];
+      if (cached && cached.fingerprint === fingerprint && cached.language === langKey) {
+        problems = cached.problems;
+      } else {
+        problems = findCodeSyntaxProblems(file.language, file.content).slice(0, 25);
+        cache.set(file.path, { fingerprint, language: langKey, problems });
+      }
       if (problems.length > 0) {
-        byPath.set(file.path, problems.slice(0, 25));
+        byPath.set(file.path, problems);
       }
     }
+    for (const key of cache.keys()) {
+      if (!activePaths.has(key)) cache.delete(key);
+    }
     return byPath;
-  }, [openFiles]);
+  }, [settledFileContents, languageDiagnostics, polyglotStatus, languageStatus, effectiveCustomLanguages]);
 
   const syntaxDiagnostics = useMemo(() => [...javaSyntaxProblems.entries()]
-    .flatMap(([path, problems]) => problems.map((problem) => ({
-      path,
-      line: problem.line,
-      column: problem.column,
-      endLine: problem.line,
-      endColumn: problem.column + problem.length,
-      severity: (problem.severity || "error") as "error" | "warning",
-      source: "Syntax",
-      message: problem.message,
-    }))), [javaSyntaxProblems]);
+    .flatMap(([path, problems]) => problems
+      .filter((problem) => {
+        if ((problem.severity || "error") !== "error") return true;
+        const hasBufferErr = (bufferDiagnostics[path] || []).some((d) => d.severity === "error" && d.line === problem.line);
+        const hasWorkerErr = activeWorkerDiagnostics.some((d) => samePath(d.path, path) && d.severity === "error" && d.line === problem.line);
+        return !hasBufferErr && !hasWorkerErr;
+      })
+      .map((problem) => ({
+        path,
+        line: problem.line,
+        column: problem.column,
+        endLine: problem.endLine ?? problem.line,
+        endColumn: problem.endColumn ?? problem.column + problem.length,
+        severity: (problem.severity || "error") as "error" | "warning",
+        source: "Kiwi Syntax",
+        message: problem.message,
+      }))), [activeWorkerDiagnostics, bufferDiagnostics, javaSyntaxProblems]);
 
   const diagnostics = useMemo(() => [
     ...(projectInfo.jdkMajor && Number(projectInfo.languageLevel || 0) > projectInfo.jdkMajor ? [{
@@ -2107,14 +2313,16 @@ function IdeApp() {
       severity: item.severity === 1 ? "error" as const
         : item.severity === 2 ? "warning" as const
         : "info" as const,
-      source: item.source || "Java",
+      source: item.source || "Language server",
       message: item.message,
     }))),
+    ...activeWorkerDiagnostics,
     ...syntaxDiagnostics,
+    ...openFiles.flatMap((file) => linterDiagnostics[file.path] || []),
     // A file that is open reports from its buffer; the rest come from the scan.
     ...configDiagnostics.filter((item) => !bufferDiagnostics[item.path]),
     ...Object.values(bufferDiagnostics).flat(),
-  ], [activeBuildDiagnostics, bufferDiagnostics, configDiagnostics, languageDiagnostics, projectInfo.buildFile, projectInfo.jdkMajor, projectInfo.languageLevel, syntaxDiagnostics, workspaceRoot]);
+  ], [activeBuildDiagnostics, activeWorkerDiagnostics, bufferDiagnostics, configDiagnostics, languageDiagnostics, linterDiagnostics, openFiles, projectInfo.buildFile, projectInfo.jdkMajor, projectInfo.languageLevel, syntaxDiagnostics, workspaceRoot]);
   const diagnosticCounts = useMemo(() => ({
     error: diagnostics.filter((item) => item.severity === "error").length,
     warning: diagnostics.filter((item) => item.severity === "warning").length,
@@ -3849,18 +4057,33 @@ function IdeApp() {
     }
   }, []);
 
+  const taskBufferCacheRef = useRef<Map<string, { fingerprint: string; tasks: TaskComment[] }>>(new Map());
   const taskComments = useMemo(() => {
     const open = new Map(openFiles.map((file) => [file.path.toLowerCase(), file]));
     const fromDisk = projectTaskComments.filter((task) => !open.has(task.path.toLowerCase()));
-    // Read from the settled copies, not the live buffers: this scans every
-    // open file line by line, and keyed on the live content it did so on every
-    // keystroke. It was the second-largest cost in a profile of typing.
-    const fromBuffers = settledFileContents.flatMap((file) => findTaskComments(file.content).map((task) => ({
-      ...task,
-      path: file.path,
-      name: file.name,
-      kind: String(task.kind),
-    })));
+    const cache = taskBufferCacheRef.current;
+    const activePaths = new Set<string>();
+    const fromBuffers = settledFileContents.flatMap((file) => {
+      activePaths.add(file.path);
+      const fingerprint = contentFingerprint(file.content);
+      const cached = cache.get(file.path);
+      const tasks = cached && cached.fingerprint === fingerprint
+        ? cached.tasks
+        : (() => {
+            const parsed = findTaskComments(file.content);
+            cache.set(file.path, { fingerprint, tasks: parsed });
+            return parsed;
+          })();
+      return tasks.map((task) => ({
+        ...task,
+        path: file.path,
+        name: file.name,
+        kind: String(task.kind),
+      }));
+    });
+    for (const key of cache.keys()) {
+      if (!activePaths.has(key)) cache.delete(key);
+    }
     return [...fromDisk, ...fromBuffers]
       .filter((task) => taskCommentFilter === "all" || task.kind.toUpperCase() === taskCommentFilter)
       .sort((left, right) => left.path.localeCompare(right.path) || left.line - right.line);
@@ -3965,6 +4188,7 @@ function IdeApp() {
     try {
     const previousRoot = workspaceRootRef.current;
     if (previousRoot && previousRoot !== root) {
+      flushLiveContents();
       sessionsRef.current.set(previousRoot, { ...currentSessionRef.current });
       if (collabRootsEqual(collabHostedRootRef.current, previousRoot)) {
         collabHostingRef.current = false;
@@ -3978,6 +4202,7 @@ function IdeApp() {
         await window.kiwi.collab.stopHosting().catch(() => undefined);
       }
     }
+    liveContentsRef.current.clear();
     setSessionRestoredRoot("");
     const registered = await window.kiwi.workspace.register(root);
     if (!registered) throw new Error("Der Projektordner ist nicht mehr verfügbar.");
@@ -3994,6 +4219,9 @@ function IdeApp() {
       ? new Set(storedJson<string[]>(`kiwi.explorer.expanded.v1:${root}`, []))
       : new Set());
     setLanguageDiagnostics({});
+    setLinterDiagnostics({});
+    setPolyglotStatus({});
+    setAnalysisStates({});
     setPolyglotStatus({});
     setSelectedNode(null);
     localStorage.setItem("kiwi.lastWorkspace", root);
@@ -4345,6 +4573,7 @@ function IdeApp() {
     if (!window.kiwi) return;
     const state = await window.kiwi.workspace.closeAll();
     sessionsRef.current.clear();
+    liveContentsRef.current.clear();
     workspaceRootRef.current = "";
     setWorkspaceState(state);
     setWorkspaceRoot("");
@@ -4533,11 +4762,13 @@ function IdeApp() {
     const name = typeof nodeOrPath === "string" ? basename(path) : nodeOrPath.name;
     const existing = openFiles.find((file) => file.path === path);
     if (!existing) {
+      flushLiveContents();
       if (!window.kiwi) return;
       setLoadingFiles((current) => new Set(current).add(path));
       try {
         const currentRoot = workspaceRootRef.current;
         const { content, savedContent } = await readEditorFileSnapshot(currentRoot, path);
+        liveContentsRef.current.set(path.toLocaleLowerCase(), content);
         setOpenFiles((files) => [...files, {
           path,
           name,
@@ -4560,8 +4791,11 @@ function IdeApp() {
           return next;
         });
       }
-    } else if (existing.preview) {
-      setOpenFiles((files) => files.map((file) => file.path === path ? { ...file, preview: false } : file));
+    } else {
+      flushLiveContents();
+      if (existing.preview) {
+        setOpenFiles((files) => files.map((file) => file.path === path ? { ...file, preview: false } : file));
+      }
     }
     setActiveDocument(null);
     setActivePath(path);
@@ -4923,8 +5157,10 @@ function IdeApp() {
     }
     logEditor("Speichern", path, file.missing ? "Datei fehlt auf der Platte" : "");
     try {
-      let content = file.content;
       const activeModel = activePath === path ? editorRef.current?.getModel() : null;
+      const modelValue = activeModel?.getValue()
+        ?? monacoRef.current?.editor.getModels().find((model) => samePath(model.uri.fsPath, path))?.getValue();
+      let content = modelValue ?? liveFileContent(file);
       if (settings.organizeImportsOnSave && file.language === "java" && activeModel) {
         await languageProviderRef.current?.organizeImports(activeModel).catch(() => []);
         content = activeModel.getValue();
@@ -4965,8 +5201,10 @@ function IdeApp() {
       if (!persisted.saved) {
         const liveContent = monacoRef.current?.editor.getModels().find((model) =>
           model.uri.fsPath.toLocaleLowerCase() === path.toLocaleLowerCase())?.getValue();
+        const resolved = liveContent ?? liveFileContent(file);
+        liveContentsRef.current.set(path.toLocaleLowerCase(), resolved);
         setOpenFiles((files) => files.map((item) => item.path === path
-          ? { ...item, content: liveContent ?? item.content, savedContent: persisted.savedContent }
+          ? { ...item, content: resolved, savedContent: persisted.savedContent }
           : item));
         toast(
           persisted.conflict
@@ -4981,12 +5219,15 @@ function IdeApp() {
         if (changed) scheduleInstantHotSwap(path, file.savedContent);
       } else if (workspaceRoot && isPolyglotLanguage(file.language)) {
         void window.kiwi.polyglot.save({ root: workspaceRoot, file: path, text: content, languageId: file.language }).catch(() => false);
+        void runPolyglotLint(workspaceRoot, path, file.language);
       }
       const liveContent = monacoRef.current?.editor.getModels().find((model) =>
         model.uri.fsPath.toLocaleLowerCase() === path.toLocaleLowerCase())?.getValue();
+      const resolved = liveContent ?? content;
+      liveContentsRef.current.set(path.toLocaleLowerCase(), resolved);
       setOpenFiles((files) => files.map((item) =>
         item.path === path
-          ? { ...item, content: liveContent ?? item.content, savedContent: persisted.savedContent }
+          ? { ...item, content: resolved, savedContent: persisted.savedContent }
           : item,
       ));
       logEditor("Gespeichert", path);
@@ -5002,10 +5243,16 @@ function IdeApp() {
       toast(error instanceof Error ? error.message : "Speichern fehlgeschlagen.", "error");
       return false;
     }
-  }, [activePath, logEditor, openFiles, persistFileSnapshot, reloadProjectTemplates, scheduleInstantHotSwap, settings.formatOnSave, settings.organizeImportsOnSave, toast, workspaceRoot]);
+  }, [activePath, liveFileContent, logEditor, openFiles, persistFileSnapshot, reloadProjectTemplates, scheduleInstantHotSwap, settings.formatKeepsWhitespace, settings.formatOnSave, settings.organizeImportsOnSave, toast, workspaceRoot]);
 
   const saveAll = useCallback(async () => {
-    const dirty = openFiles.filter(isUnsaved);
+    const liveFiles = liveOpenFilesSnapshot();
+    const dirty = liveFiles.filter((file) => {
+      const modelContent = monacoRef.current?.editor.getModels().find((candidate) =>
+        candidate.uri.fsPath.toLowerCase() === file.path.toLowerCase(),
+      )?.getValue();
+      return (modelContent ?? file.content) !== file.savedContent;
+    });
     if (!window.kiwi || dirty.length === 0) return;
     try {
       const savedContents = new Map<string, string>();
@@ -5034,6 +5281,7 @@ function IdeApp() {
         for (const file of dirty.filter((item) => isPolyglotLanguage(item.language))) {
           const content = savedContents.get(file.path) ?? file.content;
           void window.kiwi.polyglot.save({ root: workspaceRoot, file: file.path, text: content, languageId: file.language }).catch(() => false);
+          void runPolyglotLint(workspaceRoot, file.path, file.language);
         }
       }
       setOpenFiles((files) => files.map((file) => {
@@ -5041,17 +5289,26 @@ function IdeApp() {
         if (content === undefined) return file;
         const liveContent = monacoRef.current?.editor.getModels().find((model) =>
           model.uri.fsPath.toLocaleLowerCase() === file.path.toLocaleLowerCase())?.getValue();
-        return { ...file, content: liveContent ?? file.content, savedContent: content };
+        const resolved = liveContent ?? liveFileContent(file);
+        liveContentsRef.current.set(file.path.toLocaleLowerCase(), resolved);
+        return { ...file, content: resolved, savedContent: content };
       }));
       toast(`${dirty.length} Datei${dirty.length === 1 ? "" : "en"} gespeichert`, "success");
     } catch (error) {
       toast(error instanceof Error ? error.message : "Speichern fehlgeschlagen.", "error");
     }
-  }, [openFiles, persistFileSnapshot, scheduleInstantHotSwap, settings.organizeImportsOnSave, toast, workspaceRoot]);
+  }, [liveFileContent, liveOpenFilesSnapshot, persistFileSnapshot, scheduleInstantHotSwap, settings.organizeImportsOnSave, toast, workspaceRoot]);
 
   const closeFile = useCallback((path: string) => {
     const file = openFiles.find((item) => item.path === path);
     const close = () => {
+      liveContentsRef.current.delete(path.toLocaleLowerCase());
+      setLinterDiagnostics((current) => {
+        if (!(path in current)) return current;
+        const next = { ...current };
+        delete next[path];
+        return next;
+      });
       const index = openFiles.findIndex((item) => item.path === path);
       const remaining = openFiles.filter((item) => item.path !== path);
       if (workspaceRoot && file?.language === "java") {
@@ -5063,7 +5320,7 @@ function IdeApp() {
       if (activePath === path) setActivePath(remaining[Math.min(index, remaining.length - 1)]?.path || null);
       setInputRequest(null);
     };
-    if (file && isUnsaved(file)) {
+    if (file && liveFileContent(file) !== file.savedContent) {
       setInputRequest({
         title: "Ungespeicherte Datei schließen",
         description: "Die nicht gespeicherten Änderungen gehen verloren.",
@@ -5075,7 +5332,7 @@ function IdeApp() {
       return;
     }
     close();
-  }, [activePath, openFiles, workspaceRoot]);
+  }, [activePath, liveFileContent, openFiles, workspaceRoot]);
 
   const closeTabGroup = useCallback((path: string, mode: "current" | "others" | "left" | "right" | "all") => {
     const index = openFiles.findIndex((file) => file.path === path);
@@ -5090,7 +5347,16 @@ function IdeApp() {
     if (!targets.length) return;
     const performClose = () => {
       const paths = new Set(targets.map((file) => file.path));
+      setLinterDiagnostics((current) => {
+        let changed = false;
+        const next = { ...current };
+        for (const p of paths) {
+          if (p in next) { delete next[p]; changed = true; }
+        }
+        return changed ? next : current;
+      });
       for (const file of targets) {
+        liveContentsRef.current.delete(file.path.toLocaleLowerCase());
         if (workspaceRoot && file.language === "java") {
           void window.kiwi?.language.close({ root: workspaceRoot, file: file.path });
         }
@@ -5107,7 +5373,7 @@ function IdeApp() {
       setTabContext(null);
       setInputRequest(null);
     };
-    const dirty = targets.filter(isUnsaved);
+    const dirty = targets.filter((file) => liveFileContent(file) !== file.savedContent);
     if (dirty.length) {
       setInputRequest({
         title: `${targets.length} Tabs schließen`,
@@ -5120,7 +5386,7 @@ function IdeApp() {
       return;
     }
     performClose();
-  }, [activePath, openFiles, splitPath, workspaceRoot]);
+  }, [activePath, liveFileContent, openFiles, splitPath, workspaceRoot]);
 
   const toggleFavorite = useCallback(async (path: string) => {
     const favorites = workflow.favorites.some((candidate) => candidate.toLowerCase() === path.toLowerCase())
@@ -5376,7 +5642,7 @@ function IdeApp() {
     await saveAll();
     if (settings.openConsoleOnRun) {
       setPanelVisible(true);
-      setPanel(action === "test" && !polyglotRun ? "tests" : action === "build" ? "build" : "run");
+      setPanel(action === "test" ? "tests" : action === "build" ? "build" : "run");
     }
     // The clean Build view represents only the current build. Keeping old
     // compiler output here would leave already fixed diagnostics visible.
@@ -5530,6 +5796,7 @@ function IdeApp() {
    * the new text has, so the caret lands as close as the file allows.
    */
   const applyExternalContent = useCallback((path: string, content: string) => {
+    liveContentsRef.current.set(path.toLocaleLowerCase(), content);
     const model = monacoRef.current?.editor.getModels()
       .find((candidate) => samePath(candidate.uri.fsPath, path));
     if (!model || model.getValue() === content) return;
@@ -5553,7 +5820,7 @@ function IdeApp() {
 
   const adoptDiskContent = useCallback(async (paths: string[]) => {
     if (!window.kiwi || !paths.length) return;
-    const open = currentSessionRef.current.files;
+    const open = liveOpenFilesSnapshot();
     const reloadable = open.filter((file) => !isUnsaved(file) && paths.some((candidate) => samePath(candidate, file.path)));
     if (!reloadable.length) return;
     const loaded = await Promise.all(reloadable.map(async (file) => ({
@@ -5566,7 +5833,7 @@ function IdeApp() {
       applyExternalContent(file.path, next.content);
       return { ...file, content: next.content, savedContent: next.content, externalContent: next.content };
     }));
-  }, [applyExternalContent, logEditor]);
+  }, [applyExternalContent, liveOpenFilesSnapshot, logEditor]);
 
   const replaceAllMatches = useCallback(async () => {
     if (!workspaceRoot || !searchQuery || !window.kiwi) return;
@@ -6133,6 +6400,11 @@ function IdeApp() {
     const removeProjectSettings = window.kiwi.project.onSettingsChanged(({ root, patch }) => {
       if (!workspaceRoot || root.toLocaleLowerCase() !== workspaceRoot.toLocaleLowerCase()) return;
       void window.kiwi!.java.detect(workspaceRoot).then(setProjectInfo);
+      if ('environment' in patch) {
+        polyglotProviderRef.current?.refreshModels(true);
+        if(!isPolyglotLanguage(activeFile?.language || projectInfo.language || ''))void restartLanguageService();
+        toast('Project environment applied. Open a new terminal to use the changed environment.','info');
+      }
       if (["jdkPath", "languageLevel", "encoding", "annotationProcessing", "generatedSources", "lombokSupport", "unusedAnalysis"]
         .some((key) => key in patch)) {
         void restartLanguageService();
@@ -6277,17 +6549,21 @@ function IdeApp() {
 
   const startDebug = useCallback(async (requestedFile?: string) => {
     if (!workspaceRoot || !window.kiwi) return;
-    if (!requestedFile && (isPolyglotLanguage(activeFile?.language || "") || (projectInfo.language && projectInfo.language !== "java"))) {
-      toast(t("Der integrierte Debugger unterstützt derzeit Java. Für diese Sprache sind Ausführen und Bauen verfügbar."), "info");
-      return;
-    }
     // React paints the disabled state on the next render. Guarding the ref as
     // well prevents a fast double click (or CodeLens + shortcut) from starting
     // two sessions before that paint happens.
     if (debugStatusRef.current !== "stopped") return;
     debugStatusRef.current = "starting";
     setDebugStatus("starting");
-    const debugFile = typeof requestedFile === "string" ? requestedFile : runnableFile?.path;
+    const debugFile = typeof requestedFile === "string"
+      ? requestedFile
+      : (activeFile && isDebuggableLanguage(activeFile.language) && activeFile.language !== "java"
+        ? activeFile.path
+        : runnableFile?.path || activeFile?.path);
+    const debugLanguage = debugFile
+      ? languageFromPath(debugFile)
+      : (projectInfo.language || "java");
+    const isJavaDebug = !debugLanguage || debugLanguage === "java";
     const codeLensLaunch = typeof requestedFile === "string";
     if (settings.openConsoleOnRun) {
       setPanelVisible(true);
@@ -6299,33 +6575,38 @@ function IdeApp() {
       projectRoot: workspaceRoot,
       kind: "debug",
       label: "Debug-Sitzung",
-      detail: codeLensLaunch
+      detail: codeLensLaunch || !isJavaDebug
         ? basename(debugFile || workspaceRoot)
         : activeRunConfiguration?.name || runnableFile?.name || basename(workspaceRoot),
       cancellable: true,
     });
     try {
       await saveAll();
-      if (!codeLensLaunch && activeRunConfiguration && activeRunConfiguration.type !== "java") {
+      if (isJavaDebug && !codeLensLaunch && activeRunConfiguration && activeRunConfiguration.type !== "java") {
         throw new Error(
           `Die ausgewählte Konfiguration „${activeRunConfiguration.name}“ ist keine Java-Application. `
           + "Wähle eine Java-Run-Konfiguration oder den Debug-CodeLens neben main().",
         );
       }
-      const inferredModule = debugFile ? findDebugModule(debugFile, moduleInfos) : undefined;
+      const inferredModule = debugFile && isJavaDebug ? findDebugModule(debugFile, moduleInfos) : undefined;
       // A CodeLens means "this exact main method". It must not accidentally
       // inherit another selected configuration's mainClass. For the toolbar,
       // the selected Java configuration remains authoritative.
-      const debugConfiguration: RunConfiguration = codeLensLaunch
+      const debugConfiguration: RunConfiguration = !isJavaDebug
         ? {
             name: `Debug ${basename(debugFile || workspaceRoot)}`,
-            type: "java",
-            moduleId: inferredModule?.id,
+            type: debugLanguage as any,
           }
-        : {
-            ...(activeRunConfiguration || { name: "Temporär", type: "java" as const }),
-            ...(!activeRunConfiguration && inferredModule ? { moduleId: inferredModule.id } : {}),
-          };
+        : codeLensLaunch
+          ? {
+              name: `Debug ${basename(debugFile || workspaceRoot)}`,
+              type: "java",
+              moduleId: inferredModule?.id,
+            }
+          : {
+              ...(activeRunConfiguration || { name: "Temporär", type: "java" as const }),
+              ...(!activeRunConfiguration && inferredModule ? { moduleId: inferredModule.id } : {}),
+            };
       await window.kiwi.debug.start({
         root: workspaceRoot,
         file: debugFile,
@@ -6405,7 +6686,7 @@ function IdeApp() {
   toggleBreakpointAtLineRef.current = toggleBreakpointAtLine;
 
   const toggleBreakpoint = useCallback(() => {
-    if (!activeFile || activeFile.language !== "java") return;
+    if (!activeFile || !isDebuggableLanguage(activeFile.language)) return;
     // The file, not only its name. Without it this created a breakpoint the
     // gutter identifies differently from the one the gutter creates, and the
     // two then collide through the class-name fallback: a click in one file
@@ -6977,7 +7258,7 @@ function IdeApp() {
   ), [groupedTasksByProject, openTaskGroups, runProjectTask, taskQuery]);
 
 
-  const runTest = useCallback(async (target?: string, automaticRetry = false) => {
+  const runTest = useCallback(async (target?: string | string[], automaticRetry = false) => {
     if (!workspaceRoot || !window.kiwi) return;
     activeJavaActionRef.current = "test";
     setLastJavaAction("test");
@@ -6990,21 +7271,22 @@ function IdeApp() {
     const selectedSuite = target ? testSuites.find((suite) => suite.id === target) : undefined;
     setTestProgress({
       running: true,
-      current: target || "Alle Tests",
+      current: Array.isArray(target)?`${target.length} selected tests`:testSuites.flatMap(suite=>suite.methods).find(method=>method.id===target)?.name || selectedSuite?.name || (target?.startsWith('kiwi-test:')?'Selected tests':target) || "Alle Tests",
       completed: 0,
-      total: target?.includes("#") ? 1 : selectedSuite ? Math.max(1, selectedSuite.methods.length) : testSuites.reduce((sum, suite) => sum + Math.max(1, suite.methods.length), 0),
+      total: Array.isArray(target)?target.length:target?.includes("#") ? 1 : selectedSuite ? Math.max(1, selectedSuite.methods.length) : testSuites.reduce((sum, suite) => sum + Math.max(1, suite.methods.length), 0),
       passed: 0,
       failed: 0,
       skipped: 0,
     });
     activeTestRun.current = { target, automaticRetry };
-    try { await window.kiwi.tests.run(workspaceRoot, target); }
+    try { await saveAll(); await window.kiwi.tests.run(workspaceRoot, target); }
     catch (error) {
       activeTestRun.current = null;
       setRunning(false);
+      setTestProgress(current=>({...current,running:false}));
       toast(error instanceof Error ? error.message : "Test konnte nicht gestartet werden.", "error");
     }
-  }, [testSuites, toast, workspaceRoot]);
+  }, [testSuites, toast, workspaceRoot,saveAll]);
 
   /**
    * The tests a change can possibly have broken.
@@ -7474,18 +7756,36 @@ function IdeApp() {
    * Debounced and routed through the main process so there is exactly one
    * implementation of every rule, shared with the project-wide scan.
    */
+  const validatedConfigCacheRef = useRef<Map<string, { fingerprint: string; items: Diagnostic[] }>>(new Map());
+  const isValidatedConfigPath = (filePath: string) =>
+    /(?:^|[\\/])(?:pom\.xml|[^\\/]+\.(?:xml|json|yaml|yml|toml|gradle|gradle\.kts))$/i.test(filePath);
   const configBufferKey = openFiles
-    .filter((file) => file.language !== "java")
-    .map((file) => `${file.path}:${file.content.length}`)
+    .filter((file) => isValidatedConfigPath(file.path))
+    .map((file) => `${file.path}:${contentFingerprint(file.content)}`)
     .join("|");
   useEffect(() => {
     if (!workspaceRoot || !window.kiwi) return;
     const handle = window.setTimeout(async () => {
-      const candidates = currentSessionRef.current.files.filter((file) => file.language !== "java");
-      const results = await Promise.all(candidates.map((file) => window.kiwi!.workspace
-        .validateBuffer(workspaceRoot, file.path, file.content)
-        .then((items) => [file.path, items] as const)
-        .catch(() => [file.path, [] as Diagnostic[]] as const)));
+      const candidates = currentSessionRef.current.files.filter((file) => isValidatedConfigPath(file.path));
+      const cache = validatedConfigCacheRef.current;
+      const openConfigPaths = new Set(candidates.map((file) => file.path));
+      for (const key of cache.keys()) {
+        if (!openConfigPaths.has(key)) cache.delete(key);
+      }
+      const results = await Promise.all(candidates.map(async (file) => {
+        const fingerprint = contentFingerprint(file.content);
+        const cached = cache.get(file.path);
+        if (cached && cached.fingerprint === fingerprint) {
+          return [file.path, cached.items] as const;
+        }
+        try {
+          const items = await window.kiwi!.workspace.validateBuffer(workspaceRoot, file.path, file.content);
+          cache.set(file.path, { fingerprint, items });
+          return [file.path, items] as const;
+        } catch {
+          return [file.path, [] as Diagnostic[]] as const;
+        }
+      }));
       setBufferDiagnostics(Object.fromEntries(results.filter(([, items]) => items.length)));
     }, 350);
     return () => window.clearTimeout(handle);
@@ -7506,8 +7806,8 @@ function IdeApp() {
         message: problem.message,
         startLineNumber: problem.line,
         startColumn: problem.column,
-        endLineNumber: problem.line,
-        endColumn: problem.column + problem.length,
+        endLineNumber: problem.endLine ?? problem.line,
+        endColumn: problem.endColumn ?? problem.column + problem.length,
         source: "Kiwi",
       })));
       // The configuration checks come back from the main process, so they are
@@ -7523,8 +7823,28 @@ function IdeApp() {
         endColumn: item.endColumn ?? item.column + 1,
         source: item.source || "Kiwi",
       })));
+      monaco.editor.setModelMarkers(model, "Kiwi Linter", (linterDiagnostics[file.path] || []).map((item) => ({
+        severity: item.severity === "error" ? monaco.MarkerSeverity.Error
+          : item.severity === "warning" ? monaco.MarkerSeverity.Warning
+          : monaco.MarkerSeverity.Info,
+        message: item.message,
+        startLineNumber: item.line,
+        startColumn: item.column,
+        endLineNumber: item.endLine ?? item.line,
+        endColumn: item.endColumn ?? item.column + 1,
+        source: item.source || "Kiwi Linter",
+      })));
     }
-  }, [bufferDiagnostics, javaSyntaxProblems, openFiles]);
+  }, [bufferDiagnostics, javaSyntaxProblems, linterDiagnostics, openFiles]);
+
+  useEffect(() => {
+    if (!workspaceRoot || !activeFile || !isPathWithin(activeFile.path, workspaceRoot)) return;
+    if (!isPolyglotLanguage(activeFile.language)) return;
+    const timer = window.setTimeout(() => {
+      void runPolyglotLint(workspaceRoot, activeFile.path, activeFile.language);
+    }, 350);
+    return () => window.clearTimeout(timer);
+  }, [activeFile?.path, activeFile?.language, runPolyglotLint, workspaceRoot]);
 
   const beforeMount: BeforeMount = (monaco) => {
     monacoRef.current = monaco;
@@ -7574,6 +7894,49 @@ function IdeApp() {
         const roots = [workspaceRootRef.current, ...sessionsRef.current.keys()].filter(Boolean);
         return roots.sort((a, b) => b.length - a.length).find((root) => isPathWithin(model.uri.fsPath, root))
           || (model.uri.fsPath ? dirname(model.uri.fsPath) : "");
+      });
+      if (effectiveCustomLanguagesRef.current.length > 0) {
+        polyglotProviderRef.current.syncCustomLanguages(effectiveCustomLanguagesRef.current);
+      }
+      workerMarkerListenerRef.current?.dispose();
+      const WORKER_MARKER_OWNERS = new Set(["typescript", "javascript", "css", "scss", "less", "html", "json"]);
+      workerMarkerListenerRef.current = monaco.editor.onDidChangeMarkers((uris) => {
+        setWorkerDiagnostics((current) => {
+          let changed = false;
+          const next = { ...current };
+          for (const uri of uris) {
+            const filePath = uri.fsPath || fileFromUri(uri.toString());
+            if (!filePath) continue;
+            const markers = (monaco.editor.getModelMarkers({ resource: uri }) || [])
+              .filter((marker) => WORKER_MARKER_OWNERS.has(marker.owner));
+            const existingKey = Object.keys(next).find((key) => samePath(key, filePath)) || filePath;
+            if (markers.length === 0) {
+              if (existingKey in next) {
+                delete next[existingKey];
+                changed = true;
+              }
+              continue;
+            }
+            const mapped: Diagnostic[] = markers.slice(0, 50).map((marker) => ({
+              path: existingKey,
+              line: marker.startLineNumber,
+              column: marker.startColumn,
+              endLine: marker.endLineNumber,
+              endColumn: marker.endColumn,
+              severity: marker.severity >= monaco.MarkerSeverity.Error ? "error"
+                : marker.severity >= monaco.MarkerSeverity.Warning ? "warning"
+                : "info",
+              source: marker.owner,
+              message: marker.message,
+            }));
+            const prev = next[existingKey];
+            if (!prev || prev.length !== mapped.length || prev.some((item, idx) => item.line !== mapped[idx].line || item.column !== mapped[idx].column || item.message !== mapped[idx].message || item.severity !== mapped[idx].severity)) {
+              next[existingKey] = mapped;
+              changed = true;
+            }
+          }
+          return changed ? next : current;
+        });
       });
       monaco.editor.registerCommand("kiwi.runPolyglotLens", async (_accessor, filePath: string) => {
         await openFileRef.current(filePath);
@@ -7673,7 +8036,7 @@ function IdeApp() {
         void toggleBookmarkRef.current(model.uri.fsPath, line);
         return;
       }
-      const action = resolveJavaGutterAction(model?.getLanguageId(), line, testTargetsRef.current);
+      const action = resolveEditorGutterAction(model?.getLanguageId(), line, testTargetsRef.current);
       if (!action) return;
       event.event.preventDefault();
       event.event.stopPropagation();
@@ -8482,13 +8845,19 @@ function IdeApp() {
         const editor = editorRef.current;
         if (editor) debugInlineDecorations.current = editor.deltaDecorations(debugInlineDecorations.current, []);
       }
-      if (payload.status === "paused" && payload.className && payload.line) {
-        const name = `${payload.className.split(".").at(-1)}.java`;
-        const file = allFiles.find((item) => item.name === name);
-        if (file) void openFile(file.path, { line: payload.line, column: 1 });
+      if (payload.status === "paused" && payload.line) {
+        let file = payload.path
+          ? allFiles.find((item) => samePath(item.path, payload.path!))
+          : undefined;
+        if (!file && payload.className) {
+          const name = `${payload.className.split(".").at(-1)}.java`;
+          file = allFiles.find((item) => item.name === name);
+        }
+        const targetPath = file?.path || payload.path || "";
+        if (targetPath) void openFile(targetPath, { line: payload.line, column: 1 });
         // Jumping to the line said where it was and then left nothing behind:
         // one scroll later there was no telling which line was about to run.
-        setDebugStoppedLine({ path: file?.path || "", line: payload.line });
+        setDebugStoppedLine({ path: targetPath, line: payload.line });
       } else if (payload.status !== "paused") {
         setDebugStoppedLine(null);
       }
@@ -9350,7 +9719,13 @@ function IdeApp() {
     const model = editor?.getModel();
     if (!editor || !model) return;
     const isJava = model.getLanguageId() === "java";
-    const regions = isJava ? findJavaRegions(model.getValue()) : [];
+    if (!isJava || !settledContent.includes("//region")) {
+      if (regionDecorations.current.length > 0) {
+        regionDecorations.current = editor.deltaDecorations(regionDecorations.current, []);
+      }
+      return;
+    }
+    const regions = findJavaRegions(settledContent);
     regionDecorations.current = editor.deltaDecorations(
       regionDecorations.current,
       regions.flatMap((region) => {
@@ -9380,7 +9755,7 @@ function IdeApp() {
         }];
       }),
     );
-  }, [activeFile, editorReady]);
+  }, [activePath, editorReady, settledContent]);
 
   useEffect(() => {
     const editor = editorRef.current;
@@ -9418,12 +9793,17 @@ function IdeApp() {
    * the buffer rather than the discovery on disk so unsaved edits do not push
    * the icons onto the wrong lines.
    */
-  const testTargets = useMemo(
-    () => (activeFile?.language === "java" && /test/i.test(activeFile.name)
-      ? findJavaTestTargets(settledContent, activeFile.name)
-      : []),
-    [activeFile?.language, activeFile?.name, settledContent],
-  );
+  const testTargets = useMemo(() => {
+    if (!activeFile) return [];
+    if (activeFile.language === "java" && /test/i.test(activeFile.name)) {
+      return findJavaTestTargets(settledContent, activeFile.name);
+    }
+    if (workspaceRoot && isPathWithin(activeFile.path, workspaceRoot)) {
+      const relative = activeFile.path.slice(workspaceRoot.length).replace(/^[\\/]+/, "").replace(/\\/g, "/");
+      return findPolyglotTestTargets(activeFile.language, settledContent, relative, projectInfo.type);
+    }
+    return [];
+  }, [activeFile?.language, activeFile?.name, activeFile?.path, projectInfo.type, settledContent, workspaceRoot]);
   testTargetsRef.current = testTargets;
 
   useEffect(() => {
@@ -9450,6 +9830,7 @@ function IdeApp() {
   useEffect(() => () => {
     languageProviderRef.current?.dispose();
     polyglotProviderRef.current?.dispose();
+    workerMarkerListenerRef.current?.dispose();
     if (languageChangeTimer.current) window.clearTimeout(languageChangeTimer.current);
     if (outputFlushTimer.current !== null) window.clearTimeout(outputFlushTimer.current);
     if (watcherRefreshTimer.current !== null) window.clearTimeout(watcherRefreshTimer.current);
@@ -10290,14 +10671,14 @@ function IdeApp() {
     if (activeDocument === "git-pull-requests") {
       return <GitPullRequestView root={workspaceRoot} onClose={() => setActiveDocument(null)} />;
     }
-    if (activeDocument === "github-actions") return <GitHubActionsView root={workspaceRoot} onConnect={() => setGithubSignInOpen(true)} onClose={() => setActiveDocument(null)} />;
-    if (activeDocument === "structural-search") return <StructuralSearchView root={workspaceRoot}
+    if (activeDocument === "github-actions") return <Suspense fallback={null}><GitHubActionsView root={workspaceRoot} onConnect={() => setGithubSignInOpen(true)} onClose={() => setActiveDocument(null)} /></Suspense>;
+    if (activeDocument === "structural-search") return <Suspense fallback={null}><StructuralSearchView root={workspaceRoot}
       dirtyFiles={() => currentSessionRef.current.files.filter(isUnsaved).map(file => file.path)}
       onOpen={(file, line, column) => { void openFile(file, { line, column }); }}
       onApply={result => {
         setOpenFiles(files => files.map(file => { const change = result.files.find(change => samePath(change.file, file.path)); return change && !isUnsaved(file) ? { ...file, content: change.content, savedContent: change.content } : file; }));
         void refreshGit(workspaceRoot); toast(`Updated ${result.files.length} files.`, "success");
-      }} onClose={() => setActiveDocument(null)} />;
+      }} onClose={() => setActiveDocument(null)} /></Suspense>;
 
     if (activeDocument === "git-merge" && mergeEditor) {
       return <GitThreeWayMergeEditor
@@ -10315,23 +10696,23 @@ function IdeApp() {
     }
 
     if (activeDocument === "java-refactor" && javaRefactorPlan) {
-      return <JavaRefactorPreview
+      return <Suspense fallback={null}><JavaRefactorPreview
         plan={javaRefactorPlan}
         applying={javaRefactorApplying}
         onApply={applyJavaRefactorPlan}
         onCancel={() => { setJavaRefactorPlan(null); setActiveDocument(null); }}
         onOpenLocation={(file, line, column) => void openFile(file, { line, column })}
-      />;
+      /></Suspense>;
     }
 
     if (activeDocument === "unused-private") {
-      return <UnusedPrivatePanel
+      return <Suspense fallback={null}><UnusedPrivatePanel
         analysis={unusedPrivateAnalysis}
         loading={unusedPrivateLoading}
         onRefresh={() => analyzeUnusedPrivate(true)}
         onClose={() => setActiveDocument(null)}
         onOpen={(file, line, column) => void openFile(file, { line, column })}
-      />;
+      /></Suspense>;
     }
 
     if (activeDocument === "refactor-preview" && refactorPreview) {
@@ -10389,7 +10770,7 @@ function IdeApp() {
     if (activeDocument === "web-preview") {
       return (
         <section className="workbench-document web-preview-document" style={{ height: "100%", width: "100%" }}>
-          <WebPreviewPanel workspaceRoot={workspaceRoot} onClose={() => setActiveDocument(null)} />
+          <Suspense fallback={null}><WebPreviewPanel workspaceRoot={workspaceRoot} onClose={() => setActiveDocument(null)} /></Suspense>
         </section>
       );
     }
@@ -10397,13 +10778,13 @@ function IdeApp() {
     if (activeDocument === "npm-packages") {
       return (
         <section className="workbench-document npm-packages-document" style={{ height: "100%", width: "100%" }}>
-          <NpmPackageManager
+          <Suspense fallback={null}><NpmPackageManager
             workspaceRoot={workspaceRoot}
             onClose={() => setActiveDocument(null)}
             onExecuteCommand={(cmd) => {
               void window.kiwi?.terminal?.execute({ root: workspaceRoot, command: cmd });
             }}
-          />
+          /></Suspense>
         </section>
       );
     }
@@ -10411,7 +10792,7 @@ function IdeApp() {
     if (activeDocument === "database") {
       return (
         <section className="workbench-document database-document" style={{ height: "100%", width: "100%" }}>
-          <DatabaseBrowser workspaceRoot={workspaceRoot} onClose={() => setActiveDocument(null)} />
+          <Suspense fallback={null}><DatabaseBrowser workspaceRoot={workspaceRoot} onClose={() => setActiveDocument(null)} /></Suspense>
         </section>
       );
     }
@@ -10419,13 +10800,13 @@ function IdeApp() {
     if (activeDocument === "docker") {
       return (
         <section className="workbench-document docker-document" style={{ height: "100%", width: "100%" }}>
-          <DockerPanel
+          <Suspense fallback={null}><DockerPanel
             workspaceRoot={workspaceRoot}
             onClose={() => setActiveDocument(null)}
             onExecuteInTerminal={(cmd) => {
               void window.kiwi?.terminal?.execute({ root: workspaceRoot, command: cmd });
             }}
-          />
+          /></Suspense>
         </section>
       );
     }
@@ -10433,10 +10814,10 @@ function IdeApp() {
     if (activeDocument === "git-graph") {
       return (
         <section className="workbench-document git-graph-document" style={{ height: "100%", width: "100%" }}>
-          <GitGraphView
+          <Suspense fallback={null}><GitGraphView
             workspaceRoot={workspaceRoot}
             onClose={() => setActiveDocument(null)}
-          />
+          /></Suspense>
         </section>
       );
     }
@@ -10444,7 +10825,7 @@ function IdeApp() {
     if (activeDocument === "scratchpad") {
       return (
         <section className="workbench-document scratchpad-document" style={{ height: "100%", width: "100%" }}>
-          <ScratchpadPanel
+          <Suspense fallback={null}><ScratchpadPanel
             workspaceRoot={workspaceRoot}
             onClose={() => setActiveDocument(null)}
             onSaveAsFile={(title, content) => {
@@ -10452,7 +10833,7 @@ function IdeApp() {
                 toast(`Notiz als ${title} gespeichert`, "success");
               });
             }}
-          />
+          /></Suspense>
         </section>
       );
     }
@@ -10804,19 +11185,21 @@ function IdeApp() {
 
     if (activity === "hierarchy") {
       return (
-        <JavaNavigationPanel
-          model={javaNavigation}
-          loading={javaNavigationLoading}
-          error={javaNavigationError}
-          projectRoot={workspaceRoot}
-          modules={moduleInfos}
-          activeModuleId={activeModule?.id}
-          onRefresh={refreshJavaNavigation}
-          onLoadChildren={loadHierarchyChildren}
-          onNavigate={(path, line, column, endLine, endColumn) => {
-            void openFile(path, { line, column, endLine, endColumn });
-          }}
-        />
+        <Suspense fallback={null}>
+          <JavaNavigationPanel
+            model={javaNavigation}
+            loading={javaNavigationLoading}
+            error={javaNavigationError}
+            projectRoot={workspaceRoot}
+            modules={moduleInfos}
+            activeModuleId={activeModule?.id}
+            onRefresh={refreshJavaNavigation}
+            onLoadChildren={loadHierarchyChildren}
+            onNavigate={(path, line, column, endLine, endColumn) => {
+              void openFile(path, { line, column, endLine, endColumn });
+            }}
+          />
+        </Suspense>
       );
     }
 
@@ -10838,12 +11221,12 @@ function IdeApp() {
             <span>{t("TESTS")}</span>
             <div className="header-actions">
               <IconButton label="Alle Tests ausführen" onClick={() => void runTest()} disabled={!testSuites.length}><Play size={14} /></IconButton>
-              <IconButton label="Tests mit Abdeckung" onClick={() => void runCoverage()} disabled={!testSuites.length || projectInfo.type === "Java"}><Eye size={14} /></IconButton>
+              <IconButton label="Tests mit Abdeckung" onClick={() => void runCoverage()} disabled={!testSuites.length || !['Maven','Gradle'].includes(projectInfo.type)}><Eye size={14} /></IconButton>
               <IconButton label="Aktualisieren" onClick={() => workspaceRoot && void window.kiwi?.tests.discover(workspaceRoot).then(setTestSuites)}><RefreshCw size={14} /></IconButton>
             </div>
           </div>
           <div className="test-tree">
-            {testSuites.length === 0 && <div className="empty-sidebar"><TestTube2 size={28} /><p>{t("Keine JUnit-Tests gefunden.")}</p></div>}
+            {testSuites.length === 0 && <div className="empty-sidebar"><TestTube2 size={28} /><p>No tests found. Check the project's test framework and environment.</p></div>}
             {[...new Set(testSuites.map((suite) => suite.moduleId || "project"))].map((moduleId) => (
               <section className="test-module-group" key={moduleId}>
                 <header><Blocks size={12} /> {moduleInfos.find((module) => module.id === moduleId)?.name || projectName}</header>
@@ -10852,10 +11235,10 @@ function IdeApp() {
                     <div className="test-package-heading"><Package size={12} /> {packageName}</div>
                     {testSuites.filter((suite) => (suite.moduleId || "project") === moduleId && (suite.packageName || "(default)") === packageName).map((suite) => (
                       <div className="test-suite" key={suite.id}>
-                        <button onClick={() => void runTest(suite.id)}><TestTube2 size={14} /><strong>{suite.name}</strong>{suite.nested && <small>{t("Nested")}</small>}<Play size={12} /></button>
+                        <button onClick={() => void runTest(suite.id)}><TestTube2 size={14} /><strong>{suite.name}</strong>{suite.framework && <small>{suite.framework}</small>}{suite.nested && <small>{t("Nested")}</small>}<Play size={12} /></button>
                         {suite.methods.map((method) => (
-                          <button className="test-method" key={method.id} onClick={() => void runTest(method.id)}>
-                            <CircleCheck size={12} />
+                          <button className={`test-method ${method.status}`} key={method.id} onClick={() => void runTest(method.id)}>
+                            {method.status==='failed'?<CircleX size={12}/>:method.status==='passed'?<CircleCheck size={12}/>:<Circle size={12}/>}
                             <span>{method.displayName || method.name}</span>
                             {method.kind && method.kind !== "test" && <small>{method.kind}</small>}
                             <Play size={11} />
@@ -10874,7 +11257,7 @@ function IdeApp() {
                 <details open>
                   <summary><CircleAlert size={12} /> {t("Instabile Tests")} <b>{flakyTests.length}</b></summary>
                   {flakyTests.slice(0, 8).map((test) => (
-                    <button key={test.id} onClick={() => void runTest(test.id)}>
+                    <button key={test.id} onClick={() => void runTest(test.id.startsWith('kiwi-test:') || ['Java','Maven','Gradle'].includes(projectInfo.type)?test.id:undefined)}>
                       <span><strong>{test.name}</strong><small>{test.className}</small></span>
                       <em>{test.failures}× fehlgeschlagen · {test.passes}× bestanden</em>
                     </button>
@@ -11368,20 +11751,41 @@ function IdeApp() {
         </div>
       )}
       {primary && markdownPreviewOpen && /\.(md|markdown)$/i.test(file.name) && (
-        <MarkdownPreview
-          text={file.content}
-          onOpenRelative={(target) => {
-            // Anchors point inside the rendered page, which this preview does
-            // not scroll to; a path is a file in the project beside this one.
-            const clean = target.split("#")[0];
-            if (!clean) return;
-            void openFile(joinPath(dirname(file.path), clean));
-          }}
-        />
+        <Suspense fallback={null}>
+          <MarkdownPreview
+            text={file.content}
+            onOpenRelative={(target) => {
+              // Anchors point inside the rendered page, which this preview does
+              // not scroll to; a path is a file in the project beside this one.
+              const clean = target.split("#")[0];
+              if (!clean) return;
+              void openFile(joinPath(dirname(file.path), clean));
+            }}
+          />
+        </Suspense>
       )}
       <FileHealthBadge
         diagnostics={[
           ...(languageDiagnostics[fileUri(file.path)] || emptyDiagnostics),
+          ...activeWorkerDiagnostics
+            .filter((item) => samePath(item.path, file.path))
+            .map((item) => ({
+              severity: item.severity === "error" ? 1 : item.severity === "warning" ? 2 : 3,
+              range: { start: { line: Math.max(0, item.line - 1), character: Math.max(0, item.column - 1) } },
+              message: item.message,
+            })),
+          ...activeBuildDiagnostics
+            .filter((item) => samePath(item.path, file.path))
+            .map((item) => ({
+              severity: item.severity === "error" ? 1 : 2,
+              range: { start: { line: Math.max(0, item.line - 1), character: Math.max(0, item.column - 1) } },
+              message: item.message,
+            })),
+          ...(bufferDiagnostics[file.path] || []).map((item) => ({
+            severity: item.severity === "error" ? 1 : item.severity === "warning" ? 2 : 3,
+            range: { start: { line: Math.max(0, item.line - 1), character: Math.max(0, item.column - 1) } },
+            message: item.message,
+          })),
           // The badge must not stay green while the file does not even parse.
           ...(javaSyntaxProblems.get(file.path) || []).map((problem) => ({
             severity: problem.severity === "warning" ? 2 : 1,
@@ -11417,9 +11821,28 @@ function IdeApp() {
         onMount={primary ? onEditorMount : undefined}
         onChange={(value, event) => {
           const content = value ?? "";
-          setOpenFiles((files) => files.map((item) => item.path === file.path
-            ? { ...item, content, preview: false }
-            : item));
+          const bufferKey = file.path.toLocaleLowerCase();
+          liveContentsRef.current.set(bufferKey, content);
+          const currentFile = currentSessionRef.current.files.find((item) => item.path === file.path);
+          const dirtyChanged = currentFile
+            ? (currentFile.content === currentFile.savedContent) !== (content === currentFile.savedContent)
+            : true;
+          if (dirtyChanged || currentFile?.preview) {
+            if (keystrokeSyncTimerRef.current) {
+              window.clearTimeout(keystrokeSyncTimerRef.current);
+              keystrokeSyncTimerRef.current = null;
+            }
+            const nextFiles = currentSessionRef.current.files.map((item) => item.path === file.path
+              ? { ...item, content, preview: false }
+              : item);
+            currentSessionRef.current = { ...currentSessionRef.current, files: nextFiles };
+            setOpenFiles((files) => files.map((item) => item.path === file.path
+              ? { ...item, content, preview: false }
+              : item));
+          } else {
+            if (keystrokeSyncTimerRef.current) window.clearTimeout(keystrokeSyncTimerRef.current);
+            keystrokeSyncTimerRef.current = window.setTimeout(() => flushLiveContents(), 200);
+          }
           if (file.language === "java" && window.kiwi) {
             if (languageChangeTimer.current) window.clearTimeout(languageChangeTimer.current);
             languageChangeTimer.current = window.setTimeout(() => {
@@ -11622,13 +12045,15 @@ function IdeApp() {
           </div>
         )}
         {projectWizardOpen && (
-          <ProjectWizard
-            initialLocation=""
-            chooseLocation={() => window.kiwi?.project.chooseLocation() || Promise.resolve(null)}
-            chooseJdk={() => window.kiwi?.project.selectJdk() || Promise.resolve(null)}
-            onCreate={createProject}
-            onClose={() => setProjectWizardOpen(false)}
-          />
+          <Suspense fallback={null}>
+            <ProjectWizard
+              initialLocation=""
+              chooseLocation={() => window.kiwi?.project.chooseLocation() || Promise.resolve(null)}
+              chooseJdk={() => window.kiwi?.project.selectJdk() || Promise.resolve(null)}
+              onCreate={createProject}
+              onClose={() => setProjectWizardOpen(false)}
+            />
+          </Suspense>
         )}
         {hubCollabOpen && (
           <div className="modal-overlay codetogetter-hub-overlay" onMouseDown={(event) => {
@@ -11640,12 +12065,14 @@ function IdeApp() {
                 <button className="icon-button" type="button" onClick={() => setHubCollabOpen(false)} aria-label={t("Schließen")}><X size={15} /></button>
               </header>
               <p>{t("Tritt einem Projekt bei, ohne es auf diesem Computer zu speichern.")}</p>
-              <CodeToGetter
-                workspaceRoot=""
-                guestOnly
-                onNotice={toast}
-                onJoined={(root) => void loadWorkspace(root)}
-              />
+              <Suspense fallback={null}>
+                <CodeToGetter
+                  workspaceRoot=""
+                  guestOnly
+                  onNotice={toast}
+                  onJoined={(root) => void loadWorkspace(root)}
+                />
+              </Suspense>
             </section>
           </div>
         )}
@@ -12342,14 +12769,15 @@ function IdeApp() {
                     )}
                     {testReports.some((report) => report.cases.some((test) => test.status === "failed")) && (
                       <button className="rerun-failed" onClick={() => {
-                        const failed = testReports.flatMap((report) => report.cases).find((test) => test.status === "failed");
-                        if (failed) void runTest(`${failed.className}#${failed.name}`);
-                      }}><RefreshCw size={13} /> {t("Fehlgeschlagenen Test erneut ausführen")}</button>
+                        const failed = testReports.flatMap((report) => report.cases).filter((test) => test.status === "failed");
+                        const selected=failed.map(test=>test.target || (!projectInfo.language || projectInfo.language==='java'?`${test.className}#${test.name}`:'')).filter(Boolean);
+                        if (selected.length) void runTest([...new Set(selected)]);else void runTest();
+                      }} disabled={running}><RefreshCw size={13} /> Rerun failed tests</button>
                     )}
                     {testReports.length === 0 ? <div className="empty-problems"><TestTube2 size={20} /><span>{t("Noch keine Testergebnisse.")}</span></div> : testReports.map((report) => (
                       <div className="test-report" key={report.name}>
                         <header><strong>{report.name}</strong><span>{report.tests - report.failures - report.errors - report.skipped} passed · {report.failures + report.errors} failed · {report.time.toFixed(2)}s</span></header>
-                        {report.cases.map((test) => <button className={test.status} key={`${test.className}:${test.name}`}><CircleCheck size={13} /><span>{test.name}</span><small>{test.time.toFixed(3)}s</small></button>)}
+                        {report.cases.map((test,index) => <details className={`test-case-details ${test.status}`} key={`${test.className}:${test.name}:${index}`}><summary>{test.status==='failed'?<CircleX size={13}/>:<CircleCheck size={13}/>}<span>{test.name}</span><small>{test.time.toFixed(3)}s</small></summary>{test.file && <button onClick={()=>void openFile(test.file!,{line:test.line||1,column:1})}>{basename(test.file)}:{test.line||1}</button>}{test.target && <button disabled={running} onClick={()=>void runTest(test.target)}>Run this test</button>}<CopyTestFailureButton test={test} />{(test.message||test.details)&&<pre>{test.details || test.message}</pre>}</details>)}
                       </div>
                     ))}
                     {diffCoverageResult && (
@@ -12481,6 +12909,7 @@ function IdeApp() {
                 {view === "problems" && (
                   <div className="problems-view">
                     <div className="problem-toolbar">
+                      {activeFile && <span className="analysis-state" role="status" title={polyglotStatus[activeFile.language]?.reason || ''}>{activeFile.language} · {Object.entries(analysisStates).find(([uri])=>samePath(fileFromUri(uri),activeFile.path))?.[1]==='checking'?'Checking…':polyglotStatus[activeFile.language]?.available?'Language server':polyglotStatus[activeFile.language]?.status || (activeFile.language==='java'?languageStatus:'Basic syntax check')}</span>}
                       {([
                         ["all", `Alle ${diagnostics.length}`],
                         ["error", `Fehler ${diagnosticCounts.error}`],
@@ -13009,7 +13438,7 @@ function IdeApp() {
                     const rel = relativePath(workspaceRoot, activeFile.path);
                     const segments = relativePathBreadcrumbs(rel);
                     const folders = segments.slice(0, -1);
-                    const symbol = enclosingCodeSymbol(activeFile.content, cursor.line, activeFile.language);
+                    const symbol = codeBreadcrumbSymbol;
                     return (
                       <>
                         {folders.map((folder) => (
@@ -13425,34 +13854,36 @@ function IdeApp() {
               renderBuildTool()
             ) : rightTool === "dependencies" ? (
               <div className="dependency-tool">
-                <DependencyEditor
-                  workspaceRoot={workspaceRoot}
-                  model={dependencyEditorModel}
-                  loading={dependencyEditorLoading}
-                  error={dependencyEditorError}
-                  onAdd={() => setDependencyDialogOpen(true)}
-                  onRefresh={() => void refreshDependencyEditor()}
-                  onUpdate={(dependency: EditableDependency, version: string) => performDependencyMutation(
-                    () => window.kiwi!.project.updateDependency(workspaceRoot, {
-                      id: dependency.id,
-                      groupId: dependency.groupId,
-                      artifactId: dependency.artifactId,
-                      buildFile: dependency.buildFile,
-                      configuration: dependency.configuration || dependency.scope,
-                      managed: dependency.managed,
-                      catalogAlias: dependency.catalogAlias,
-                    }, version),
-                    `${dependency.artifactId} auf ${version} aktualisiert`,
-                  )}
-                  onRemove={(selector: DependencySelector) => performDependencyMutation(
-                    () => window.kiwi!.project.removeDependency(workspaceRoot, selector),
-                    "Abhängigkeit entfernt",
-                  )}
-                  onUpdateCatalog={(catalogPath, key, version) => performDependencyMutation(
-                    () => window.kiwi!.project.updateVersionCatalog(workspaceRoot, catalogPath, key, version),
-                    `${key} auf ${version} aktualisiert`,
-                  )}
-                />
+                <Suspense fallback={null}>
+                  <DependencyEditor
+                    workspaceRoot={workspaceRoot}
+                    model={dependencyEditorModel}
+                    loading={dependencyEditorLoading}
+                    error={dependencyEditorError}
+                    onAdd={() => setDependencyDialogOpen(true)}
+                    onRefresh={() => void refreshDependencyEditor()}
+                    onUpdate={(dependency: EditableDependency, version: string) => performDependencyMutation(
+                      () => window.kiwi!.project.updateDependency(workspaceRoot, {
+                        id: dependency.id,
+                        groupId: dependency.groupId,
+                        artifactId: dependency.artifactId,
+                        buildFile: dependency.buildFile,
+                        configuration: dependency.configuration || dependency.scope,
+                        managed: dependency.managed,
+                        catalogAlias: dependency.catalogAlias,
+                      }, version),
+                      `${dependency.artifactId} auf ${version} aktualisiert`,
+                    )}
+                    onRemove={(selector: DependencySelector) => performDependencyMutation(
+                      () => window.kiwi!.project.removeDependency(workspaceRoot, selector),
+                      "Abhängigkeit entfernt",
+                    )}
+                    onUpdateCatalog={(catalogPath, key, version) => performDependencyMutation(
+                      () => window.kiwi!.project.updateVersionCatalog(workspaceRoot, catalogPath, key, version),
+                      `${key} auf ${version} aktualisiert`,
+                    )}
+                  />
+                </Suspense>
                 {dependencyAudit && (
                   <>
                     {dependencyAudit.warnings.length > 0 && (
@@ -13483,14 +13914,16 @@ function IdeApp() {
                 </details>
               </div>
             ) : (
-              <CodeToGetter
-                workspaceRoot={workspaceRoot}
-                onNotice={toast}
-                onHostingChange={handleCollabHostingChange}
-                followedPeer={followedPeer}
-                onFollowPeer={setFollowedPeer}
-                onJoined={(root) => void loadWorkspace(root)}
-              />
+              <Suspense fallback={null}>
+                <CodeToGetter
+                  workspaceRoot={workspaceRoot}
+                  onNotice={toast}
+                  onHostingChange={handleCollabHostingChange}
+                  followedPeer={followedPeer}
+                  onFollowPeer={setFollowedPeer}
+                  onJoined={(root) => void loadWorkspace(root)}
+                />
+              </Suspense>
             )}
             </>)}
             {bottomRightWindow}
@@ -13569,7 +14002,7 @@ function IdeApp() {
           <button onClick={() => { setActivity("source"); setSidebarVisible(true); }}><GitBranch size={13} /> {branch}</button>
           {activeModule && <button onClick={() => { setActivity("modules"); setSidebarVisible(true); }}><Blocks size={12} /> {activeModule.name}</button>}
           <button onClick={() => { setPanel("problems"); setPanelVisible(true); }}>
-            <CircleX size={13} /> {diagnostics.filter((item) => item.severity === "error").length}
+            <CircleX size={13} /> {diagnosticCounts.error}
           </button>
         </div>
         <div>
@@ -14104,77 +14537,83 @@ function IdeApp() {
       )}
 
       {dependencyDialogOpen && workspaceRoot && (
-        <DependencyDialog
-          buildType={projectInfo.type}
-          onSearch={searchDependencies}
-          onVersions={dependencyVersions}
-          onAdvice={dependencyAdvice}
-          buildFiles={dependencyEditorModel?.buildFiles}
-          // Without a file in mind, the module being worked in is the one
-          // meant — not the first build file of the project, which in a
-          // multi-project build is the root and governs no source.
-          initialBuildFile={dependencyDialogTarget || buildFileForPath(activePath || "")}
-          workspaceRoot={workspaceRoot}
-          catalogs={dependencyEditorModel?.catalogs}
-          onAdd={async (coordinates, scope, options) => {
-            const result = await window.kiwi!.project.addDependency(workspaceRoot, coordinates, scope, options);
-            if (!result.added && !result.changed) {
-              toast(result.reason || "Die Abhängigkeit ist bereits eingetragen.", "info");
-              return;
-            }
-            // Named by its module, not by its file name. Every build file in a
-            // multi-project build is called the same thing, so "build.gradle.kts"
-            // does not say which one the library went into — which is the whole
-            // question when it looks as though nothing happened.
-            toast(`${coordinates.artifactId} eingetragen · ${buildFileLabel(result.file, workspaceRoot)}`, "success");
-            // The library is written to the file on disk, and a build file that
-            // is open kept showing the version without it. From the editor that
-            // is indistinguishable from nothing having happened — and saving
-            // that buffer afterwards wrote the library straight back out again.
-            await adoptDiskContent((result.files?.length ? result.files : [result.file]).filter(Boolean));
-            await refreshTree(workspaceRoot);
-            await refreshDependencyEditor();
-            void refreshProjectTools();
-            void refreshConfigDiagnostics(workspaceRoot);
-            for (const file of result.files?.length ? result.files : [result.file]) {
-              if (file) void window.kiwi!.language.refresh(workspaceRoot, file).catch(() => false);
-            }
-          }}
-          onClose={() => { setDependencyDialogOpen(false); setDependencyDialogTarget(""); }}
-        />
+        <Suspense fallback={null}>
+          <DependencyDialog
+            buildType={projectInfo.type}
+            onSearch={searchDependencies}
+            onVersions={dependencyVersions}
+            onAdvice={dependencyAdvice}
+            buildFiles={dependencyEditorModel?.buildFiles}
+            // Without a file in mind, the module being worked in is the one
+            // meant — not the first build file of the project, which in a
+            // multi-project build is the root and governs no source.
+            initialBuildFile={dependencyDialogTarget || buildFileForPath(activePath || "")}
+            workspaceRoot={workspaceRoot}
+            catalogs={dependencyEditorModel?.catalogs}
+            onAdd={async (coordinates, scope, options) => {
+              const result = await window.kiwi!.project.addDependency(workspaceRoot, coordinates, scope, options);
+              if (!result.added && !result.changed) {
+                toast(result.reason || "Die Abhängigkeit ist bereits eingetragen.", "info");
+                return;
+              }
+              // Named by its module, not by its file name. Every build file in a
+              // multi-project build is called the same thing, so "build.gradle.kts"
+              // does not say which one the library went into — which is the whole
+              // question when it looks as though nothing happened.
+              toast(`${coordinates.artifactId} eingetragen · ${buildFileLabel(result.file, workspaceRoot)}`, "success");
+              // The library is written to the file on disk, and a build file that
+              // is open kept showing the version without it. From the editor that
+              // is indistinguishable from nothing having happened — and saving
+              // that buffer afterwards wrote the library straight back out again.
+              await adoptDiskContent((result.files?.length ? result.files : [result.file]).filter(Boolean));
+              await refreshTree(workspaceRoot);
+              await refreshDependencyEditor();
+              void refreshProjectTools();
+              void refreshConfigDiagnostics(workspaceRoot);
+              for (const file of result.files?.length ? result.files : [result.file]) {
+                if (file) void window.kiwi!.language.refresh(workspaceRoot, file).catch(() => false);
+              }
+            }}
+            onClose={() => { setDependencyDialogOpen(false); setDependencyDialogTarget(""); }}
+          />
+        </Suspense>
       )}
       {deployOpen && workspaceRoot && (
-        <DeployDialog workspaceRoot={workspaceRoot} onClose={() => setDeployOpen(false)} />
+        <Suspense fallback={null}><DeployDialog workspaceRoot={workspaceRoot} onClose={() => setDeployOpen(false)} /></Suspense>
       )}
       {projectWizardOpen && (
         <div className="project-wizard-backdrop" onClick={() => setProjectWizardOpen(false)}>
           <div className="project-wizard-modal" onClick={(e) => e.stopPropagation()}>
-            <ProjectWizard
-              initialLocation={workspaceRoot ? dirname(workspaceRoot) : ""}
-              chooseLocation={() => window.kiwi?.project.chooseLocation() || Promise.resolve(null)}
-              chooseJdk={() => window.kiwi?.project.selectJdk() || Promise.resolve(null)}
-              onCreate={createProject}
-              onClose={() => setProjectWizardOpen(false)}
-            />
+            <Suspense fallback={null}>
+              <ProjectWizard
+                initialLocation={workspaceRoot ? dirname(workspaceRoot) : ""}
+                chooseLocation={() => window.kiwi?.project.chooseLocation() || Promise.resolve(null)}
+                chooseJdk={() => window.kiwi?.project.selectJdk() || Promise.resolve(null)}
+                onCreate={createProject}
+                onClose={() => setProjectWizardOpen(false)}
+              />
+            </Suspense>
           </div>
         </div>
       )}
       {(runConfigOpen || moduleDialogOpen) && (
         <aside className="assistant-side-panel" aria-label={t("Assistent")}>
           {runConfigOpen && (
-            <RunConfigurationDialog
-              embedded
-              configuration={editingRunConfig}
-              workspaceRoot={workspaceRoot}
-              modules={moduleInfos}
-              configurations={runConfigurations}
-              onSave={saveRunConfiguration}
-              onDelete={deleteRunConfiguration}
-              onClose={() => {
-                setRunConfigOpen(false);
-                setEditingRunConfig(undefined);
-              }}
-            />
+            <Suspense fallback={null}>
+              <RunConfigurationDialog
+                embedded
+                configuration={editingRunConfig}
+                workspaceRoot={workspaceRoot}
+                modules={moduleInfos}
+                configurations={runConfigurations}
+                onSave={saveRunConfiguration}
+                onDelete={deleteRunConfiguration}
+                onClose={() => {
+                  setRunConfigOpen(false);
+                  setEditingRunConfig(undefined);
+                }}
+              />
+            </Suspense>
           )}
           <ModuleDialog
             embedded
@@ -14197,7 +14636,8 @@ function IdeApp() {
       />
 
       {projectStructureOpen && (
-        <ProjectStructureDialog
+        <Suspense fallback={null}>
+          <ProjectStructureDialog
           workspaceRoot={workspaceRoot}
           project={projectInfo}
           projectSettings={projectInfo.projectSettings || {
@@ -14240,57 +14680,64 @@ function IdeApp() {
           }}
           onClose={() => setProjectStructureOpen(false)}
         />
+        </Suspense>
       )}
 
-      {macroManagerOpen && <MacroManager key={macroDraft ? "draft" : "saved"} macros={editorMacros} draft={macroDraft} reservedShortcuts={Object.values(keys)}
+      {macroManagerOpen && <Suspense fallback={null}><MacroManager key={macroDraft ? "draft" : "saved"} macros={editorMacros} draft={macroDraft} reservedShortcuts={Object.values(keys)}
         onSave={async macro => { setEditorMacros(await window.kiwi!.macros.save(macro)); lastMacro.current = macro.id; toast("Macro saved.", "success"); }}
         onRemove={async id => { setEditorMacros(await window.kiwi!.macros.remove(id)); }}
-        onPlay={playEditorMacro} onRecord={toggleMacroRecording} onClose={() => { setMacroManagerOpen(false); setMacroDraft(null); }} />}
+        onPlay={playEditorMacro} onRecord={toggleMacroRecording} onClose={() => { setMacroManagerOpen(false); setMacroDraft(null); }} /></Suspense>}
       {githubSignInOpen && (
-        <GitHubSignInDialog
-          onCancel={() => setGithubSignInOpen(false)}
-          onSignedIn={(session) => {
-            setGithubSession(session);
-            setGithubSignInOpen(false);
-            toast(`Als ${session.login} bei GitHub angemeldet`, "success");
-          }}
-        />
+        <Suspense fallback={null}>
+          <GitHubSignInDialog
+            onCancel={() => setGithubSignInOpen(false)}
+            onSignedIn={(session) => {
+              setGithubSession(session);
+              setGithubSignInOpen(false);
+              toast(`Als ${session.login} bei GitHub angemeldet`, "success");
+            }}
+          />
+        </Suspense>
       )}
 
       {changeSignatureRequest && (
-        <ChangeSignatureDialog
-          signature={changeSignatureRequest.signature}
-          onCancel={() => setChangeSignatureRequest(null)}
-          onPreview={async ({ name, returnType, parameters }) => {
-            if (!window.kiwi || !workspaceRoot) return;
-            try {
-              const plan = await window.kiwi.refactor.previewChangeSignature(workspaceRoot, {
-                file: changeSignatureRequest.file,
-                position: changeSignatureRequest.position,
-                newName: name,
-                returnType,
-                parameters,
-              });
-              setChangeSignatureRequest(null);
-              setJavaRefactorPlan(plan);
-              setActiveDocument("java-refactor");
-            } catch (error) {
-              toast(error instanceof Error ? error.message : "Change-Signature-Vorschau fehlgeschlagen.", "error");
-            }
-          }}
-        />
+        <Suspense fallback={null}>
+          <ChangeSignatureDialog
+            signature={changeSignatureRequest.signature}
+            onCancel={() => setChangeSignatureRequest(null)}
+            onPreview={async ({ name, returnType, parameters }) => {
+              if (!window.kiwi || !workspaceRoot) return;
+              try {
+                const plan = await window.kiwi.refactor.previewChangeSignature(workspaceRoot, {
+                  file: changeSignatureRequest.file,
+                  position: changeSignatureRequest.position,
+                  newName: name,
+                  returnType,
+                  parameters,
+                });
+                setChangeSignatureRequest(null);
+                setJavaRefactorPlan(plan);
+                setActiveDocument("java-refactor");
+              } catch (error) {
+                toast(error instanceof Error ? error.message : "Change-Signature-Vorschau fehlgeschlagen.", "error");
+              }
+            }}
+          />
+        </Suspense>
       )}
 
       {generateRequest && (
-        <GenerateMembersDialog
-          source={generateRequest.source}
-          initialKind={generateRequest.kind}
-          onClose={() => setGenerateRequest(null)}
-          onGenerate={(kind, fields) => {
-            setGenerateRequest(null);
-            generateMembers(kind, fields);
-          }}
-        />
+        <Suspense fallback={null}>
+          <GenerateMembersDialog
+            source={generateRequest.source}
+            initialKind={generateRequest.kind}
+            onClose={() => setGenerateRequest(null)}
+            onGenerate={(kind, fields) => {
+              setGenerateRequest(null);
+              generateMembers(kind, fields);
+            }}
+          />
+        </Suspense>
       )}
 
       {confirmRequest && (

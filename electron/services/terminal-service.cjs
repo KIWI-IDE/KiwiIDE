@@ -89,6 +89,7 @@ class TerminalService {
     this.pathGuard = pathGuard;
     this.send = send;
     this.ptyFactory = ptyFactory || require("node-pty");
+    this.environments = options.environments;
     /**
      * How a shell that will not leave is ended, and how long it is given.
      *
@@ -187,7 +188,7 @@ class TerminalService {
       cols: columns,
       rows,
       cwd: previousCwd,
-      env: terminalEnvironment(),
+      env: terminalEnvironment(this.environments?.resolve(cwd).env || process.env),
       // Kiwi targets modern Windows x64. The bundled ConPTY DLL avoids
       // node-pty's console-list helper process, which is unreliable in
       // frameless/portable Electron processes that have no parent console.

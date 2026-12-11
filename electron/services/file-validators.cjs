@@ -331,6 +331,121 @@ function validateGradle(content) {
   return problems.sort((left, right) => left.line - right.line || left.column - right.column);
 }
 
+/**
+ * TOML validation for Cargo.toml, pyproject.toml, and Gradle version catalogs.
+ * Checks unclosed table headers, unterminated strings, balanced brackets, and
+ * non-empty lines missing an `=` separator outside multiline blocks.
+ */
+function validateToml(content) {
+  const problems = [];
+  const lines = String(content || "").split(/\r?\n/);
+  let multilineQuote = null;
+  let multilineStart = 0;
+  let bracketDepth = 0;
+  let offset = 0;
+  let seenTableKeys = new Set();
+
+  for (const raw of lines) {
+    const wasBracketDepth = bracketDepth;
+    let cursor = 0;
+
+    if (multilineQuote) {
+      const end = raw.indexOf(multilineQuote);
+      if (end >= 0) {
+        multilineQuote = null;
+        cursor = end + 3;
+      } else {
+        offset += raw.length + 1;
+        continue;
+      }
+    }
+
+    let lineCode = "";
+    let inString = null;
+    let stringStart = 0;
+
+    while (cursor < raw.length) {
+      const ch = raw[cursor];
+      const next = raw[cursor + 1];
+      if (inString) {
+        if (inString === '"' && ch === "\\" && next !== undefined) {
+          cursor += 2;
+          continue;
+        }
+        if (ch === inString) inString = null;
+        cursor += 1;
+        continue;
+      }
+      if (ch === "#") break;
+      if (raw.startsWith('"""', cursor) || raw.startsWith("'''", cursor)) {
+        const delim = raw.slice(cursor, cursor + 3);
+        const closeIdx = raw.indexOf(delim, cursor + 3);
+        if (closeIdx >= 0) {
+          cursor = closeIdx + 3;
+          lineCode += '""';
+          continue;
+        }
+        multilineQuote = delim;
+        multilineStart = offset + cursor;
+        break;
+      }
+      if (ch === '"' || ch === "'") {
+        inString = ch;
+        stringStart = offset + cursor;
+        lineCode += ch;
+        cursor += 1;
+        continue;
+      }
+      if (ch === "[" || ch === "{" || ch === "(") bracketDepth += 1;
+      else if (ch === "]" || ch === "}" || ch === ")") {
+        bracketDepth -= 1;
+        if (bracketDepth < 0) {
+          problems.push(problem(content, offset + cursor, `Unerwartete schließende Klammer „${ch}“ in TOML.`));
+          bracketDepth = 0;
+        }
+      }
+      lineCode += ch;
+      cursor += 1;
+    }
+
+    if (inString) {
+      problems.push(problem(content, stringStart, "Zeichenkette in TOML wird nicht geschlossen."));
+    }
+
+    const trimmed = lineCode.trim();
+    const hadOpenBracket = bracketDepth > 0 || wasBracketDepth > 0;
+    if (!multilineQuote && !hadOpenBracket && trimmed) {
+      if (trimmed.startsWith("[")) {
+        seenTableKeys = new Set();
+        const closed = trimmed.startsWith("[[") ? /\[\[.+\]\]$/.test(trimmed) : /^\[.+\]$/.test(trimmed);
+        if (!closed) {
+          problems.push(problem(content, offset + raw.indexOf("["), "TOML-Tabellenkopf wird nicht geschlossen.", { length: trimmed.length }));
+        }
+      } else if (!trimmed.includes("=") && !trimmed.startsWith("]") && !trimmed.startsWith("}")) {
+        problems.push(problem(content, offset + raw.search(/\S/), "Ungültige TOML-Zeile: „schlüssel = wert“ oder „[sektion]“ erwartet.", { length: trimmed.length }));
+      } else if (trimmed.includes("=")) {
+        const keyPart = trimmed.slice(0, trimmed.indexOf("=")).trim();
+        if (keyPart) {
+          if (seenTableKeys.has(keyPart)) {
+            problems.push(problem(content, offset + raw.search(/\S/), `Doppelter Schlüssel „${keyPart}“ in diesem TOML-Abschnitt.`, { severity: "warning", length: keyPart.length }));
+          } else {
+            seenTableKeys.add(keyPart);
+          }
+        }
+      }
+    }
+    offset += raw.length + 1;
+  }
+
+  if (multilineQuote) {
+    problems.push(problem(content, multilineStart, "Mehrzeilige TOML-Zeichenkette wird nicht geschlossen.", { length: 3 }));
+  }
+  if (bracketDepth > 0) {
+    problems.push(problem(content, Math.max(0, content.length - 1), "Geöffnete Klammer in TOML wird nicht geschlossen."));
+  }
+  return problems;
+}
+
 /** Picks the validator for a path, or null when the file is not covered. */
 function validatorFor(filePath) {
   const name = path.basename(String(filePath || "")).toLowerCase();
@@ -339,6 +454,7 @@ function validatorFor(filePath) {
   if (extension === ".xml") return { source: "XML", validate: validateXml };
   if (extension === ".json") return { source: "JSON", validate: validateJson };
   if (extension === ".yaml" || extension === ".yml") return { source: "YAML", validate: validateYaml };
+  if (extension === ".toml") return { source: "TOML", validate: validateToml };
   if (extension === ".gradle" || name.endsWith(".gradle.kts")) return { source: "Gradle", validate: validateGradle };
   return null;
 }
@@ -355,18 +471,26 @@ function validateContent(filePath, content) {
 /** Validates every covered file in a list of paths. */
 async function validateFiles(files, { limit = 200 } = {}) {
   const results = [];
-  for (const file of files) {
-    if (!validatorFor(file)) continue;
-    let content;
-    try {
-      content = await fsp.readFile(file, "utf8");
-    } catch {
-      continue;
+  const covered = files.filter((file) => Boolean(validatorFor(file)));
+  const batchSize = 16;
+  for (let start = 0; start < covered.length && results.length < limit; start += batchSize) {
+    const batch = covered.slice(start, start + batchSize);
+    const perFile = await Promise.all(batch.map(async (file) => {
+      try {
+        const content = await fsp.readFile(file, "utf8");
+        return validateContent(file, content);
+      } catch {
+        return [];
+      }
+    }));
+    for (const entries of perFile) {
+      for (const entry of entries) {
+        results.push(entry);
+        if (results.length >= limit) return results;
+      }
     }
-    results.push(...validateContent(file, content));
-    if (results.length >= limit) break;
   }
-  return results.slice(0, limit);
+  return results;
 }
 
 module.exports = {
@@ -377,5 +501,6 @@ module.exports = {
   validateXml,
   validateMavenPom,
   validateYaml,
+  validateToml,
   validateGradle,
 };

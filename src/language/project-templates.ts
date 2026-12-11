@@ -1,3 +1,5 @@
+import { sourceLanguage } from "./language-catalog";
+
 /**
  * Project-specific file templates for Explorer right-click -> New...
  */
@@ -895,6 +897,174 @@ export const ODIN_TEMPLATES: ProjectNewItem[] = [
   },
 ];
 
+export const HASKELL_TEMPLATES: ProjectNewItem[] = [
+  {
+    id: "haskell-file",
+    label: "Haskell-Modul",
+    detail: ".hs",
+    icon: "code",
+    defaultName: "Main.hs",
+    extension: ".hs",
+    content: (name) => `module ${name.replace(/\.hs$/i, "") || "Main"} where\n\nmain :: IO ()\nmain = putStrLn "Hello from Haskell!"\n`,
+  },
+];
+
+export const OCAML_TEMPLATES: ProjectNewItem[] = [
+  {
+    id: "ocaml-file",
+    label: "OCaml-Modul",
+    detail: ".ml",
+    icon: "code",
+    defaultName: "main.ml",
+    extension: ".ml",
+    content: () => `let () =\n  print_endline "Hello from OCaml!"\n`,
+  },
+];
+
+export const FSHARP_TEMPLATES: ProjectNewItem[] = [
+  {
+    id: "fsharp-file",
+    label: "F#-Quelldatei",
+    detail: ".fs",
+    icon: "code",
+    defaultName: "Program.fs",
+    extension: ".fs",
+    content: () => `[<EntryPoint>]\nlet main _argv =\n    printfn "Hello from F#!"\n    0\n`,
+  },
+];
+
+export const CLOJURE_TEMPLATES: ProjectNewItem[] = [
+  {
+    id: "clojure-file",
+    label: "Clojure Namespace",
+    detail: ".clj",
+    icon: "code",
+    defaultName: "core.clj",
+    extension: ".clj",
+    content: (name) => `(ns app.${name.replace(/\.clj$/i, "").toLowerCase()})\n\n(defn -main [& _args]\n  (println "Hello from Clojure!"))\n`,
+  },
+];
+
+export const ERLANG_TEMPLATES: ProjectNewItem[] = [
+  {
+    id: "erlang-file",
+    label: "Erlang-Modul",
+    detail: ".erl",
+    icon: "code",
+    defaultName: "main.erl",
+    extension: ".erl",
+    content: (name) => `-module(${name.replace(/\.erl$/i, "").toLowerCase()}).\n-export([start/0]).\n\nstart() ->\n    io:format("Hello from Erlang!~n").\n`,
+  },
+];
+
+export const NIM_TEMPLATES: ProjectNewItem[] = [
+  {
+    id: "nim-file",
+    label: "Nim-Quelldatei",
+    detail: ".nim",
+    icon: "code",
+    defaultName: "main.nim",
+    extension: ".nim",
+    content: () => `when isMainModule:\n  echo "Hello from Nim!"\n`,
+  },
+];
+
+export const JULIA_TEMPLATES: ProjectNewItem[] = [
+  {
+    id: "julia-file",
+    label: "Julia-Skript",
+    detail: ".jl",
+    icon: "code",
+    defaultName: "main.jl",
+    extension: ".jl",
+    content: () => `function main()\n    println("Hello from Julia!")\nend\n\nmain()\n`,
+  },
+];
+
+export const V_TEMPLATES: ProjectNewItem[] = [
+  {
+    id: "v-file",
+    label: "V-Quelldatei",
+    detail: ".v",
+    icon: "code",
+    defaultName: "main.v",
+    extension: ".v",
+    content: () => `module main\n\nfn main() {\n\tprintln('Hello from V!')\n}\n`,
+  },
+];
+
+export const GLEAM_TEMPLATES: ProjectNewItem[] = [
+  {
+    id: "gleam-file",
+    label: "Gleam-Modul",
+    detail: ".gleam",
+    icon: "code",
+    defaultName: "app.gleam",
+    extension: ".gleam",
+    content: () => `import gleam/io\n\npub fn main() {\n  io.println("Hello from Gleam!")\n}\n`,
+  },
+];
+
+export const SOLIDITY_TEMPLATES: ProjectNewItem[] = [
+  {
+    id: "solidity-contract",
+    label: "Solidity Smart Contract",
+    detail: ".sol",
+    icon: "class",
+    defaultName: "Contract.sol",
+    extension: ".sol",
+    content: (name) => `// SPDX-License-Identifier: MIT\npragma solidity ^0.8.24;\n\ncontract ${name.replace(/\.sol$/i, "") || "Contract"} {\n    string public greeting = "Hello from Solidity!";\n}\n`,
+  },
+];
+
+export const NIX_TEMPLATES: ProjectNewItem[] = [
+  {
+    id: "nix-file",
+    label: "Nix Expression",
+    detail: ".nix",
+    icon: "code",
+    defaultName: "default.nix",
+    extension: ".nix",
+    content: () => `{ pkgs ? import <nixpkgs> {} }:\npkgs.mkShell {\n  packages = [];\n}\n`,
+  },
+];
+
+export const GROOVY_TEMPLATES: ProjectNewItem[] = [
+  {
+    id: "groovy-script",
+    label: "Groovy-Skript",
+    detail: ".groovy",
+    icon: "code",
+    defaultName: "Main.groovy",
+    extension: ".groovy",
+    content: () => `println "Hello from Groovy!"\n`,
+  },
+];
+
+export const YAML_TEMPLATES: ProjectNewItem[] = [
+  {
+    id: "yaml-file",
+    label: "YAML-Konfiguration",
+    detail: ".yaml",
+    icon: "file",
+    defaultName: "config.yaml",
+    extension: ".yaml",
+    content: () => `name: kiwi-config\nversion: 1\n`,
+  },
+];
+
+export const TOML_TEMPLATES: ProjectNewItem[] = [
+  {
+    id: "toml-file",
+    label: "TOML-Konfiguration",
+    detail: ".toml",
+    icon: "file",
+    defaultName: "config.toml",
+    extension: ".toml",
+    content: () => `[package]\nname = "kiwi-config"\nversion = "0.1.0"\n`,
+  },
+];
+
 export function getProjectNewTemplates(language: string): {
   languageItems: ProjectNewItem[];
   webItems: ProjectNewItem[];
@@ -929,6 +1099,36 @@ export function getProjectNewTemplates(language: string): {
   else if (lang === "assembly" || lang === "asm") languageItems = ASSEMBLY_TEMPLATES;
   else if (lang === "autohotkey" || lang === "ahk") languageItems = AUTOHOTKEY_TEMPLATES;
   else if (lang === "odin") languageItems = ODIN_TEMPLATES;
+  else if (lang === "haskell") languageItems = HASKELL_TEMPLATES;
+  else if (lang === "ocaml") languageItems = OCAML_TEMPLATES;
+  else if (lang === "fsharp") languageItems = FSHARP_TEMPLATES;
+  else if (lang === "clojure") languageItems = CLOJURE_TEMPLATES;
+  else if (lang === "erlang") languageItems = ERLANG_TEMPLATES;
+  else if (lang === "nim") languageItems = NIM_TEMPLATES;
+  else if (lang === "julia") languageItems = JULIA_TEMPLATES;
+  else if (lang === "v") languageItems = V_TEMPLATES;
+  else if (lang === "gleam") languageItems = GLEAM_TEMPLATES;
+  else if (lang === "solidity") languageItems = SOLIDITY_TEMPLATES;
+  else if (lang === "nix") languageItems = NIX_TEMPLATES;
+  else if (lang === "groovy") languageItems = GROOVY_TEMPLATES;
+  else if (lang === "yaml") languageItems = YAML_TEMPLATES;
+  else if (lang === "toml") languageItems = TOML_TEMPLATES;
+  else {
+    const registered = sourceLanguage(lang);
+    if (registered?.custom) {
+      const ext = registered.extensions[0] ? `.${registered.extensions[0]}` : "";
+      const defaultName = registered.filenames?.[0] || `main${ext}`;
+      languageItems = [{
+        id: `${registered.id}-file`,
+        label: `${registered.name}-Datei`,
+        detail: ext || registered.name,
+        icon: "code",
+        defaultName,
+        extension: ext,
+        content: () => registered.snippets[0]?.insertText?.replace(/\$\{\d+:?([^}]*)\}/g, "$1").replace(/\$0/g, "") || `// ${registered.name}\n`,
+      }];
+    }
+  }
 
   return {
     languageItems,

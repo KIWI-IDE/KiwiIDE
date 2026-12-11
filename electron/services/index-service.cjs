@@ -19,6 +19,8 @@ class IndexService {
     this.workspace = workspace;
     /** One walk per project at a time; a second caller waits for the first. */
     this.building = new Map();
+    /** Serializes incremental index updates per workspace root. */
+    this.queues = new Map();
   }
 
   file(root) {
@@ -53,23 +55,47 @@ class IndexService {
     const running = this.building.get(root);
     if (running) return running;
     const walk = (async () => {
-      const found = await this.workspace.collectFiles(root, () => true);
+      const [found, previous] = await Promise.all([
+        this.workspace.collectFiles(root, () => true),
+        this.load(root).catch(() => ({ text: "" })),
+      ]);
+      const previousByPath = new Map();
+      if (previous?.text) {
+        try {
+          const parsed = JSON.parse(previous.text);
+          if (parsed?.version === 2 && Array.isArray(parsed.files)) {
+            for (const entry of parsed.files) {
+              if (entry && typeof entry.path === "string") previousByPath.set(entry.path, entry);
+            }
+          }
+        } catch {}
+      }
+
       const files = [];
-      for (const absolute of found) {
-        const relative = path.relative(root, absolute).replace(/\\/g, "/");
-        if (!relative || relative.startsWith("..")) continue;
-        // The modification time is read where the entry is made rather than in
-        // a second pass, so a file that vanishes between the two cannot appear
-        // in the list without one.
-        const modified = await fs.stat(absolute).then((info) => info.mtimeMs).catch(() => 0);
-        // Java files are read while they are being walked past anyway. Without
-        // their types and methods the class and symbol searches answer nothing
-        // until the language server has finished indexing, which on a large
-        // project is the first minute of every session.
-        const symbols = relative.toLowerCase().endsWith(".java")
-          ? await fs.readFile(absolute, "utf8").then(declaredSymbols).catch(() => [])
-          : [];
-        files.push({ path: relative, modified, ...(symbols.length ? { symbols } : {}) });
+      const batchSize = 24;
+      for (let start = 0; start < found.length; start += batchSize) {
+        const batch = found.slice(start, start + batchSize);
+        const entries = await Promise.all(batch.map(async (absolute) => {
+          const relative = path.relative(root, absolute).replace(/\\/g, "/");
+          if (!relative || relative.startsWith("..")) return null;
+          const info = await fs.stat(absolute).catch(() => null);
+          const modified = info ? info.mtimeMs : 0;
+          const size = info ? info.size : -1;
+          const cached = previousByPath.get(relative);
+          const isJava = relative.toLowerCase().endsWith(".java");
+          let symbols = [];
+          if (isJava) {
+            if (cached && cached.modified === modified && cached.size === size && size >= 0) {
+              symbols = Array.isArray(cached.symbols) ? cached.symbols : [];
+            } else {
+              symbols = await fs.readFile(absolute, "utf8").then(declaredSymbols).catch(() => []);
+            }
+          }
+          return { path: relative, modified, ...(size >= 0 ? { size } : {}), ...(symbols.length ? { symbols } : {}) };
+        }));
+        for (const entry of entries) {
+          if (entry) files.push(entry);
+        }
       }
       const index = { version: 2, root, builtAt: Date.now(), files };
       await this.write(root, index);
@@ -92,6 +118,120 @@ class IndexService {
       await fs.rm(temporary, { force: true }).catch(() => undefined);
     }
     return true;
+  }
+
+  /**
+   * Incrementally applies file creations, modifications, and deletions to the
+   * stored index without re-walking the whole project tree.
+   */
+  async applyChanges(root, payload = {}) {
+    root = this.pathGuard.assertWorkspace(root);
+    const rawPaths = Array.isArray(payload)
+      ? payload
+      : Array.isArray(payload?.paths) && payload.paths.length
+        ? payload.paths
+        : payload?.path
+          ? [payload.path]
+          : [];
+    if (!rawPaths.length) return null;
+
+    const previousQueue = this.queues.get(root) || Promise.resolve();
+    const task = previousQueue.catch(() => undefined).then(async () => {
+      const running = this.building.get(root);
+      if (running) await running.catch(() => undefined);
+
+      const stored = await this.load(root).catch(() => ({ text: "" }));
+      if (!stored?.text) return null;
+      let index;
+      try {
+        index = JSON.parse(stored.text);
+      } catch {
+        return null;
+      }
+      if (!index || index.version !== 2 || !Array.isArray(index.files)) return null;
+
+      const byPath = new Map();
+      for (const entry of index.files) {
+        if (entry && typeof entry.path === "string") byPath.set(entry.path, entry);
+      }
+
+      let changed = false;
+      const upsertFile = async (absolutePath, info) => {
+        const relative = path.relative(root, absolutePath).replace(/\\/g, "/");
+        if (!relative || relative === "." || relative.startsWith("..")) return;
+        const segments = relative.split("/");
+        if (segments.includes(".git") || segments.includes(".kiwi")) return;
+        if (this.workspace?.isIgnoredWatchPath?.(relative, root)) return;
+
+        const modified = info ? info.mtimeMs : 0;
+        const size = info ? info.size : -1;
+        const existing = byPath.get(relative);
+        if (existing && existing.modified === modified && existing.size === size && size >= 0) return;
+
+        const isJava = relative.toLowerCase().endsWith(".java");
+        const symbols = isJava
+          ? await fs.readFile(absolutePath, "utf8").then(declaredSymbols).catch(() => [])
+          : [];
+        byPath.set(relative, {
+          path: relative,
+          modified,
+          ...(size >= 0 ? { size } : {}),
+          ...(symbols.length ? { symbols } : {}),
+        });
+        changed = true;
+      };
+
+      for (const candidate of rawPaths) {
+        if (typeof candidate !== "string" || !candidate) continue;
+        const resolved = path.resolve(candidate);
+        if (resolved.toLowerCase() === path.resolve(root).toLowerCase()) continue;
+        const relative = path.relative(root, resolved).replace(/\\/g, "/");
+        if (!relative || relative === "." || relative.startsWith("..")) continue;
+        const segments = relative.split("/");
+        if (segments.includes(".git") || segments.includes(".kiwi")) continue;
+        if (this.workspace?.isIgnoredWatchPath?.(relative, root)) continue;
+
+        const info = await fs.stat(resolved).catch(() => null);
+        if (!info) {
+          if (byPath.delete(relative)) changed = true;
+          const prefix = `${relative}/`;
+          for (const key of [...byPath.keys()]) {
+            if (key.startsWith(prefix)) {
+              byPath.delete(key);
+              changed = true;
+            }
+          }
+          continue;
+        }
+        if (info.isDirectory()) {
+          if (typeof this.workspace?.collectFiles === "function") {
+            const nested = await this.workspace.collectFiles(resolved, () => true).catch(() => []);
+            for (const nestedFile of nested) {
+              const nestedInfo = await fs.stat(nestedFile).catch(() => null);
+              if (nestedInfo?.isFile()) await upsertFile(nestedFile, nestedInfo);
+            }
+          }
+          continue;
+        }
+        if (info.isFile()) {
+          await upsertFile(resolved, info);
+        }
+      }
+
+      if (!changed) return index;
+      const updated = {
+        ...index,
+        builtAt: Date.now(),
+        files: [...byPath.values()],
+      };
+      await this.write(root, updated);
+      return updated;
+    });
+
+    this.queues.set(root, task);
+    return task.finally(() => {
+      if (this.queues.get(root) === task) this.queues.delete(root);
+    });
   }
 
   /** Throws the stored list away, so the next build starts from nothing. */

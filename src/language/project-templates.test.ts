@@ -21,8 +21,11 @@ describe("Project templates for explorer new menu", () => {
     expect(webItems.some((i) => i.id === "js")).toBe(true);
   });
 
-  it("provides rust, go, c, cpp, csharp, kotlin templates", () => {
-    for (const lang of ["rust", "go", "c", "cpp", "csharp", "kotlin", "lua", "typescript", "javascript", "node"]) {
+  it("provides rust, go, c, cpp, csharp, kotlin and new language templates", () => {
+    for (const lang of [
+      "rust", "go", "c", "cpp", "csharp", "kotlin", "lua", "typescript", "javascript", "node",
+      "haskell", "ocaml", "fsharp", "clojure", "erlang", "nim", "julia", "v", "gleam", "solidity", "nix", "groovy", "yaml", "toml",
+    ]) {
       const { languageItems } = getProjectNewTemplates(lang);
       expect(languageItems.length).toBeGreaterThan(0);
       expect(languageItems[0].content("test")).toBeTruthy();

@@ -12,17 +12,21 @@ const ignoredDirectories = new Set([
 const buildDirectories = new Set(["target", "build", "out"]);
 const generatedDirectories = new Set(["generated", "generated-sources", "generated-test-sources"]);
 const textExtensions = new Set([
-  ".kt", ".pyi", ".rs", ".php", ".phtml", ".lua", ".go", ".c", ".h", ".cc", ".cpp", ".cxx", ".hpp", ".hxx", ".hh", ".cs", ".csx", ".m", ".mm", ".cmake", ".csproj", ".sln",
+  ".kt", ".pyi", ".rs", ".php", ".phtml", ".lua", ".go", ".c", ".h", ".cc", ".cpp", ".cxx", ".hpp", ".hxx", ".hh", ".cs", ".csx", ".m", ".mm", ".cmake", ".csproj", ".fsproj", ".sln",
   ".java", ".xml", ".gradle", ".kts", ".properties", ".json", ".md", ".txt",
-  ".yaml", ".yml", ".gitignore", ".html", ".css", ".js", ".ts", ".sql", ".sh", ".bat",
+  ".yaml", ".yml", ".gitignore", ".html", ".css", ".js", ".ts", ".sql", ".sh", ".bash", ".zsh", ".bat",
   // Formats a Java project carries that the search used to walk straight past.
   // A Gradle version catalogue is a .toml, and a search for a library that is
   // declared in one came back empty rather than saying it had not looked.
   // Kiwi's own request files are .http, which had the same problem.
   ".toml", ".http", ".cfg", ".conf", ".ini", ".env",
-  ".tsx", ".jsx", ".mjs", ".cjs", ".jsonc",
+  ".tsx", ".jsx", ".mjs", ".cjs", ".mts", ".cts", ".jsonc", ".vue", ".svelte",
   ".scss", ".less", ".svg", ".csv", ".tsv", ".log", ".mf",
-  ".ps1", ".cmd", ".py", ".adoc",
+  ".ps1", ".psm1", ".psd1", ".cmd", ".py", ".pyw", ".adoc",
+  ".dart", ".zig", ".swift", ".rb", ".rake", ".gemspec", ".ex", ".exs", ".r", ".scala", ".sc",
+  ".pl", ".pm", ".t", ".gd", ".tf", ".tfvars", ".hcl", ".asm", ".s", ".ahk", ".odin",
+  ".hs", ".lhs", ".ml", ".mli", ".fs", ".fsx", ".fsi", ".clj", ".cljs", ".cljc", ".edn",
+  ".erl", ".hrl", ".nim", ".nims", ".jl", ".v", ".gleam", ".sol", ".nix", ".groovy", ".gvy",
 ]);
 
 /**
@@ -86,11 +90,15 @@ function describeFileSystemError(error, fallbackPath = "") {
 /** Sources whose comment syntax the task scanner understands. */
 const commentExtensions = new Set([
   ".java", ".gradle", ".kts", ".js", ".ts", ".tsx", ".jsx", ".css", ".sql",
-  ".properties", ".sh", ".yaml", ".yml",
+  ".properties", ".sh", ".bash", ".zsh", ".yaml", ".yml",
   // The scanner reads //, /* */ and #, which is every comment these use. A
   // note left in a version catalogue or a request file belongs in the TODO
   // list with the rest of them.
   ".toml", ".http", ".ini", ".cfg", ".conf", ".mjs", ".cjs", ".ps1", ".scss", ".less",
+  ".py", ".pyw", ".kt", ".rs", ".go", ".c", ".h", ".cc", ".cpp", ".hpp", ".cs", ".php", ".lua",
+  ".dart", ".zig", ".swift", ".rb", ".ex", ".exs", ".r", ".scala", ".pl", ".gd", ".tf", ".hcl",
+  ".odin", ".hs", ".ml", ".fs", ".clj", ".erl", ".nim", ".jl", ".v", ".gleam", ".sol", ".nix", ".groovy",
+  ".vue", ".svelte",
 ]);
 
 class WorkspaceService {
@@ -213,6 +221,7 @@ class WorkspaceService {
   async collectFiles(root, predicate, current = root, result = []) {
     this.pathGuard.assertWorkspace(root);
     const entries = await fsp.readdir(current, { withFileTypes: true });
+    const subdirs = [];
     for (const entry of entries) {
       const entryPath = path.join(current, entry.name);
       // A build directory is still skipped, except along the paths where a
@@ -221,10 +230,16 @@ class WorkspaceService {
       if (entry.isDirectory() && (entry.name.startsWith(".")
         || ignoredDirectories.has(entry.name)
         || (buildDirectories.has(entry.name) && isSkippedBuildDirectory(entry.name, relativeTo(root, entryPath))))) continue;
-      if (entry.isDirectory()) await this.collectFiles(root, predicate, entryPath, result);
+      if (entry.isDirectory()) subdirs.push(entryPath);
       // Entering a build directory to reach the generated sources under it
       // does not make everything else in there a project file.
       else if (predicate(entryPath) && isCollectableFile(relativeTo(root, entryPath))) result.push(entryPath);
+    }
+    if (subdirs.length === 1) {
+      await this.collectFiles(root, predicate, subdirs[0], result);
+    } else if (subdirs.length > 1) {
+      const childLists = await Promise.all(subdirs.map((subdir) => this.collectFiles(root, predicate, subdir, [])));
+      for (const childList of childLists) result.push(...childList);
     }
     return result;
   }
@@ -271,32 +286,49 @@ class WorkspaceService {
     const text = String(query || "");
     if (!text) return [];
     const pattern = searchPattern(text, options);
-    const candidates = await this.collectFiles(root, isSearchableTextFile);
+    const candidates = (await this.collectFiles(root, isSearchableTextFile)).slice(0, 2500);
+    const literalLower = !options.regex && !options.caseSensitive ? text.toLowerCase() : "";
+    const literalExact = !options.regex && options.caseSensitive ? text : "";
     const matches = [];
-    for (const file of candidates.slice(0, 2500)) {
-      let content;
-      try {
-        // A build log or an exported table is text and belongs in the search,
-        // and either can be hundreds of megabytes. Read whole and split into
-        // lines, one such file is the whole search's memory.
-        const { size } = await fsp.stat(file);
-        if (size > MAX_SEARCHABLE_BYTES) continue;
-        content = await fsp.readFile(file, "utf8");
-      } catch { continue; }
-      const lines = content.split(/\r?\n/);
-      for (let index = 0; index < lines.length; index += 1) {
-        pattern.lastIndex = 0;
-        let hit;
-        while ((hit = pattern.exec(lines[index])) !== null) {
-          matches.push({
-            path: file,
-            line: index + 1,
-            column: hit.index + 1,
-            preview: lines[index].trim().slice(0, 200),
-          });
-          // A pattern like `\b` or `x*` can match the empty string; without
-          // this the loop would never leave the position.
-          if (hit[0].length === 0) pattern.lastIndex += 1;
+    const batchSize = 20;
+
+    for (let start = 0; start < candidates.length && matches.length < 500; start += batchSize) {
+      const batch = candidates.slice(start, start + batchSize);
+      const batchHits = await Promise.all(batch.map(async (file) => {
+        let content;
+        try {
+          const { size } = await fsp.stat(file);
+          if (size > MAX_SEARCHABLE_BYTES) return [];
+          content = await fsp.readFile(file, "utf8");
+        } catch {
+          return [];
+        }
+        if (literalExact && !content.includes(literalExact)) return [];
+        if (literalLower && !content.toLowerCase().includes(literalLower)) return [];
+
+        const fileMatches = [];
+        const lines = content.split(/\r?\n/);
+        const localPattern = new RegExp(pattern.source, pattern.flags);
+        for (let index = 0; index < lines.length; index += 1) {
+          localPattern.lastIndex = 0;
+          let hit;
+          while ((hit = localPattern.exec(lines[index])) !== null) {
+            fileMatches.push({
+              path: file,
+              line: index + 1,
+              column: hit.index + 1,
+              preview: lines[index].trim().slice(0, 200),
+            });
+            if (hit[0].length === 0) localPattern.lastIndex += 1;
+            if (fileMatches.length >= 500) return fileMatches;
+          }
+        }
+        return fileMatches;
+      }));
+
+      for (const fileMatches of batchHits) {
+        for (const item of fileMatches) {
+          matches.push(item);
           if (matches.length >= 500) return matches;
         }
       }

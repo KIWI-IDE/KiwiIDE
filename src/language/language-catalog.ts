@@ -1,3 +1,12 @@
+import type { SyntaxProfileKind } from "./polyglot-syntax";
+import type { CustomLanguageDefinition } from "../types";
+
+const KNOWN_SYNTAX_PROFILES = new Set<SyntaxProfileKind>([
+  "c-like", "python-like", "hash-script", "lua-like", "ruby-like", "elixir-like",
+  "shell", "powershell", "lisp", "ml", "markup", "html", "css", "yaml",
+  "toml", "sql", "hcl", "assembly", "autohotkey", "none",
+]);
+
 /** Languages Kiwi can edit, independent of an installed compiler or server. */
 export interface LanguageSnippet {
   label: string;
@@ -9,11 +18,17 @@ export interface SourceLanguage {
   id: string;
   name: string;
   extensions: readonly string[];
+  filenames?: readonly string[];
   /** Java has its existing JDT integration; web languages use Monaco workers. */
   externalServer: boolean;
   keywords: readonly string[];
   builtins: readonly string[];
   snippets: readonly LanguageSnippet[];
+  syntaxProfile?: SyntaxProfileKind;
+  lineComment?: string;
+  blockComment?: [string, string];
+  nestedBlockComments?: boolean;
+  custom?: boolean;
 }
 
 const words = (value: string) => value.split(/\s+/).filter(Boolean);
@@ -335,19 +350,273 @@ export const sourceLanguages: readonly SourceLanguage[] = [
       snippet("struct", "${1:Name} :: struct {\n\t${2:field}: ${3:string},\n}", "Struct definition"),
     ],
   },
+  {
+    id: "haskell", name: "Haskell", extensions: ["hs", "lhs"], externalServer: true,
+    keywords: words("module import qualified as hiding data newtype type class instance deriving where let in case of if then else do forall infixl infixr infix default foreign"),
+    builtins: words("main putStrLn print getLine readLn show read fmap pure return map filter foldl foldr length head tail null concat concatMap zip Maybe Just Nothing Either Left Right IO Int Integer Double Bool String Char"),
+    snippets: [
+      snippet("main", "main :: IO ()\nmain = putStrLn \"${0:Hello, world!}\"", "Main entry point"),
+      snippet("fn", "${1:name} :: ${2:Int -> Int}\n${1:name} ${3:x} = $0", "Function with type signature"),
+      snippet("data", "data ${1:TypeName} = ${2:Constructor} ${3:String} deriving (Show, Eq)", "Algebraic data type"),
+    ],
+  },
+  {
+    id: "ocaml", name: "OCaml", extensions: ["ml", "mli"], externalServer: true,
+    keywords: words("let rec in and match with function fun if then else type of module struct sig open include exception try raise for to downto while do done begin end val mutable"),
+    builtins: words("print_endline print_string print_int printf ignore ref failwith invalid_arg fst snd List Array String Hashtbl Option Some None Result Ok Error int float bool string char unit list option"),
+    snippets: [
+      snippet("main", "let () =\n  print_endline \"${0:Hello, world!}\"", "Main entry point"),
+      snippet("let", "let ${1:name} ${2:arg} =\n  $0", "Let binding"),
+      snippet("match", "match ${1:expr} with\n| ${2:Some v} -> $3\n| ${4:None} -> $0", "Pattern match"),
+    ],
+  },
+  {
+    id: "fsharp", name: "F#", extensions: ["fs", "fsx", "fsi"], externalServer: true,
+    keywords: words("let rec in and match with fun function if then else elif type member module open namespace exception try finally raise for to downto do done while yield return use mutable"),
+    builtins: words("printfn sprintf printf ignore failwith seq list array option Some None Result Ok Error Seq List Array Map Set String Console int float bool string obj unit"),
+    snippets: [
+      snippet("main", "[<EntryPoint>]\nlet main argv =\n    printfn \"${0:Hello, world!}\"\n    0", "Entry point"),
+      snippet("let", "let ${1:name} (${2:arg}: ${3:int}) =\n    $0", "Function binding"),
+      snippet("match", "match ${1:value} with\n| ${2:Some x} -> $3\n| ${4:None} -> $0", "Pattern matching"),
+    ],
+  },
+  {
+    id: "clojure", name: "Clojure", extensions: ["clj", "cljs", "cljc", "edn"], externalServer: true,
+    keywords: words("ns def defn defn- defmacro defmulti defmethod deftype defrecord defprotocol let loop recur if when cond case fn do try catch finally throw require import refer as"),
+    builtins: words("println prn pr str map filter reduce apply comp partial assoc dissoc get get-in update conj into vec set hash-map atom deref swap! reset! count first rest nil true false"),
+    snippets: [
+      snippet("ns", "(ns ${1:app.core}\n  (:gen-class))\n\n(defn -main [& args]\n  (println \"${0:Hello, world!}\"))", "Namespace and main"),
+      snippet("defn", "(defn ${1:name} [${2:args}]\n  $0)", "Function definition"),
+      snippet("let", "(let [${1:name} ${2:value}]\n  $0)", "Local binding"),
+    ],
+  },
+  {
+    id: "erlang", name: "Erlang", extensions: ["erl", "hrl"], externalServer: true,
+    keywords: words("module export import compile record if case of receive after when try catch throw fun begin end and orelse not div rem band bor bxor true false"),
+    builtins: words("io format lists maps string gen_server supervisor spawn self whereis send exit length hd tl element tuple_size atom_to_list list_to_binary ok error undefined"),
+    snippets: [
+      snippet("module", "-module(${1:main}).\n-export([start/0]).\n\nstart() ->\n    io:format(\"${0:Hello, world!~n}\").", "Erlang module"),
+      snippet("fun", "${1:name}(${2:Args}) ->\n    $0.", "Function clause"),
+      snippet("case", "case ${1:Expr} of\n    ${2:ok} -> $3;\n    ${4:error} -> $0\nend", "Case expression"),
+    ],
+  },
+  {
+    id: "nim", name: "Nim", extensions: ["nim", "nims"], externalServer: true,
+    keywords: words("proc func method template macro iterator converter block if elif else when case of for while break continue return yield try except finally raise import export from include as type var let const object enum tuple distinct defer"),
+    builtins: words("echo debugEcho len low high ord chr inc dec add pop seq string int float bool void auto openArray SeqUtils StrUtils Os Some None Option result"),
+    snippets: [
+      snippet("proc", "proc ${1:name}(${2:arg: string}): ${3:void} =\n  $0", "Procedure"),
+      snippet("main", "when isMainModule:\n  echo \"${0:Hello, world!}\"", "Main module entry"),
+      snippet("for", "for ${1:item} in ${2:items}:\n  $0", "For loop"),
+    ],
+  },
+  {
+    id: "julia", name: "Julia", extensions: ["jl"], externalServer: true,
+    keywords: words("function macro struct mutable abstract primitive module baremodule using import export if elseif else for while begin end try catch finally throw return break continue do let local global const true false"),
+    builtins: words("println print show string length push! pop! append! map filter reduce collect range zeros ones fill size typeof isa Int Float64 Bool String Vector Dict Set Array Any nothing"),
+    snippets: [
+      snippet("function", "function ${1:name}(${2:args})\n    $0\nend", "Function block"),
+      snippet("struct", "struct ${1:Name}\n    ${2:field}::${3:String}\nend", "Struct definition"),
+      snippet("for", "for ${1:item} in ${2:items}\n    $0\nend", "For loop"),
+    ],
+  },
+  {
+    id: "v", name: "V", extensions: ["v"], externalServer: true,
+    keywords: words("module import pub fn struct enum interface union type const mut shared static if else match for in return defer go unsafe assert select asm or none true false"),
+    builtins: words("println print eprintln panic exit len cap append str int i8 i16 i64 u8 u16 u32 u64 f32 f64 bool string rune byte voidptr map array os"),
+    snippets: [
+      snippet("main", "module main\n\nfn main() {\n\tprintln('${0:Hello, world!}')\n}", "Main function"),
+      snippet("fn", "${1:pub }fn ${2:name}(${3:arg string}) ${4:string} {\n\t$0\n}", "Function definition"),
+      snippet("struct", "struct ${1:Name} {\n\t${2:field} ${3:string}\n}", "Struct definition"),
+    ],
+  },
+  {
+    id: "gleam", name: "Gleam", extensions: ["gleam"], externalServer: true,
+    keywords: words("import pub fn type opaque let const case if panic todo assert echo use external as"),
+    builtins: words("io println debug string int float list dict option result Result Ok Error Some None String Int Float Bool Nil"),
+    snippets: [
+      snippet("main", "import gleam/io\n\npub fn main() {\n  io.println(\"${0:Hello, world!}\")\n}", "Main function"),
+      snippet("fn", "pub fn ${1:name}(${2:arg}: ${3:String}) -> ${4:String} {\n  $0\n}", "Public function"),
+      snippet("case", "case ${1:value} {\n  ${2:Ok(x)} -> $3\n  ${4:Error(err)} -> $0\n}", "Case expression"),
+    ],
+  },
+  {
+    id: "solidity", name: "Solidity", extensions: ["sol"], externalServer: true,
+    keywords: words("pragma solidity import contract library interface abstract struct enum event error modifier function constructor fallback receive external public internal private view pure payable virtual override returns return memory storage calldata if else for while do break continue try catch revert require assert emit mapping true false"),
+    builtins: words("address uint uint256 uint128 uint64 uint32 uint8 int int256 bool string bytes bytes32 msg sender value block timestamp blockhash keccak256 abi encode encodePacked"),
+    snippets: [
+      snippet("contract", "// SPDX-License-Identifier: MIT\npragma solidity ^0.8.24;\n\ncontract ${1:MyContract} {\n    $0\n}", "Solidity contract"),
+      snippet("function", "function ${1:name}(${2:uint256 amount}) external ${3:view} returns (${4:uint256}) {\n    $0\n}", "Contract function"),
+      snippet("event", "event ${1:Updated}(address indexed ${2:sender}, uint256 ${3:value});", "Event declaration"),
+    ],
+  },
+  {
+    id: "nix", name: "Nix", extensions: ["nix"], externalServer: true,
+    keywords: words("let in with inherit rec if then else assert import builtins or and true false null"),
+    builtins: words("pkgs lib stdenv mkDerivation fetchFromGitHub fetchurl writeShellScriptBin callPackage attrNames attrValues map filter foldl' concatStringsSep baseNameOf pathExists readFile"),
+    snippets: [
+      snippet("flake", "{\n  description = \"${1:Nix project}\";\n  inputs.nixpkgs.url = \"github:NixOS/nixpkgs/nixos-unstable\";\n  outputs = { self, nixpkgs }: {\n    $0\n  };\n}", "Flake template"),
+      snippet("let", "let\n  ${1:name} = ${2:value};\nin\n$0", "Let expression"),
+      snippet("shell", "{ pkgs ? import <nixpkgs> {} }:\npkgs.mkShell {\n  packages = with pkgs; [ $0 ];\n}", "Dev shell"),
+    ],
+  },
+  {
+    id: "groovy", name: "Groovy", extensions: ["groovy", "gradle", "gvy"], externalServer: true,
+    keywords: words("package import class interface trait enum extends implements def var as in for while do if else switch case default try catch finally throw throws return break continue static final synchronized true false null"),
+    builtins: words("println print printf each collect find findAll inject any every size join split String List Map Integer Double Boolean File Gradle tasks plugins dependencies repositories"),
+    snippets: [
+      snippet("def", "def ${1:name}(${2:args}) {\n    $0\n}", "Method definition"),
+      snippet("class", "class ${1:Name} {\n    $0\n}", "Class definition"),
+      snippet("task", "tasks.register('${1:hello}') {\n    doLast {\n        println '${0:Hello from Gradle!}'\n    }\n}", "Gradle task"),
+    ],
+  },
+  {
+    id: "yaml", name: "YAML", extensions: ["yaml", "yml"], externalServer: true,
+    keywords: words("true false null yes no on off name version description services env environment steps uses run with"),
+    builtins: words("apiVersion kind metadata spec data rules jobs triggers paths branches ports volumes depends_on image"),
+    snippets: [
+      snippet("key-value", "${1:key}: ${0:value}", "Key-value pair"),
+      snippet("list-item", "- name: ${1:item}\n  value: ${0:val}", "List mapping item"),
+      snippet("workflow", "name: ${1:CI}\non: [push, pull_request]\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n      - run: ${0:npm test}", "CI workflow"),
+    ],
+  },
+  {
+    id: "dockerfile", name: "Dockerfile", extensions: [], filenames: ["dockerfile"], externalServer: true,
+    keywords: words("FROM AS RUN CMD LABEL MAINTAINER EXPOSE ENV ADD COPY ENTRYPOINT VOLUME USER WORKDIR ARG ONBUILD STOPSIGNAL HEALTHCHECK SHELL"),
+    builtins: words("alpine debian ubuntu node python openjdk rust golang scratch WORKDIR EXPOSE USER"),
+    snippets: [
+      snippet("node", "FROM node:22-alpine\nWORKDIR /app\nCOPY package*.json ./\nRUN npm ci --omit=dev\nCOPY . .\nCMD [\"node\", \"${0:index.js}\"]", "Node.js container"),
+      snippet("run", "RUN ${0:apt-get update && apt-get install -y}", "RUN instruction"),
+      snippet("copy", "COPY ${1:.} ${0:/app}", "COPY instruction"),
+    ],
+  },
+  {
+    id: "toml", name: "TOML", extensions: ["toml"], externalServer: true,
+    keywords: words("package dependencies dev-dependencies build-dependencies workspace project tool build-system script scripts features default"),
+    builtins: words("name version edition authors license readme repository keywords categories main requires requires-python"),
+    snippets: [
+      snippet("section", "[${1:section}]\n${2:key} = \"${0:value}\"", "TOML table"),
+      snippet("array-table", "[[${1:items}]]\nname = \"${0:item}\"", "Array of tables"),
+      snippet("cargo-dep", "${1:crate} = { version = \"${2:1.0}\", features = [\"${0:derive}\"] }", "Cargo dependency"),
+    ],
+  },
+  {
+    id: "vue", name: "Vue", extensions: ["vue"], externalServer: true,
+    keywords: words("script template style setup lang scoped import export default defineProps defineEmits ref reactive computed watch onMounted"),
+    builtins: words("v-if v-else v-for v-model v-bind v-on v-show ref computed watch onMounted defineProps defineEmits"),
+    snippets: [
+      snippet("sfc", "<script setup lang=\"ts\">\nimport { ref } from 'vue';\nconst count = ref(0);\n</script>\n\n<template>\n  <div>{{ count }}</div>\n</template>", "Single File Component"),
+      snippet("ref", "const ${1:state} = ref(${0:null});", "Reactive ref"),
+      snippet("computed", "const ${1:derived} = computed(() => $0);", "Computed property"),
+    ],
+  },
+  {
+    id: "svelte", name: "Svelte", extensions: ["svelte"], externalServer: true,
+    keywords: words("script style context module export let import if else each await then catch key html const"),
+    builtins: words("onMount onDestroy beforeUpdate afterUpdate createEventDispatcher writable readable derived"),
+    snippets: [
+      snippet("component", "<script lang=\"ts\">\n  let count = 0;\n</script>\n\n<button on:click={() => count += 1}>\n  Clicks: {count}\n</button>", "Svelte component"),
+      snippet("if", "{#if ${1:condition}}\n  $0\n{/if}", "If block"),
+      snippet("each", "{#each ${1:items} as ${2:item}}\n  $0\n{/each}", "Each block"),
+    ],
+  },
 ];
+
+let customSourceLanguages: SourceLanguage[] = [];
+let customByExtension = new Map<string, string>();
+let customByFilename = new Map<string, string>();
+
+export function toSourceLanguage(definition: CustomLanguageDefinition): SourceLanguage {
+  const id = String(definition.id || "").trim().toLowerCase();
+  const extensions = Array.isArray(definition.extensions)
+    ? [...new Set(definition.extensions.map((ext) => String(ext || "").trim().replace(/^\./, "").toLowerCase()).filter(Boolean))]
+    : [];
+  const filenames = Array.isArray(definition.filenames)
+    ? [...new Set(definition.filenames.map((name) => String(name || "").trim().toLowerCase()).filter(Boolean))]
+    : [];
+  const hasLsp = Boolean((definition.languageServer?.command || definition.lspCommand || "").trim());
+  const defaultSnippets = Array.isArray(definition.snippets) && definition.snippets.length > 0
+    ? definition.snippets.map((item) => snippet(item.label, item.insertText, item.detail || definition.name))
+    : [snippet("main", definition.sampleCode || `// ${definition.name || id}\n`, `${definition.name || id} template`)];
+  const profile = definition.syntaxProfile && KNOWN_SYNTAX_PROFILES.has(definition.syntaxProfile as SyntaxProfileKind)
+    ? (definition.syntaxProfile as SyntaxProfileKind)
+    : "c-like";
+
+  return {
+    id,
+    name: String(definition.name || id).trim() || id,
+    extensions,
+    filenames,
+    externalServer: hasLsp,
+    keywords: Array.isArray(definition.keywords) ? definition.keywords.filter(Boolean) : [],
+    builtins: Array.isArray(definition.builtins) ? definition.builtins.filter(Boolean) : [],
+    snippets: defaultSnippets,
+    syntaxProfile: profile,
+    lineComment: definition.lineComment ?? "//",
+    blockComment: definition.blockComment ?? ["/*", "*/"],
+    nestedBlockComments: Boolean(definition.nestedBlockComments),
+    custom: true,
+  };
+}
+
+export function setCustomLanguages(definitions: readonly CustomLanguageDefinition[] = []): readonly SourceLanguage[] {
+  const seen = new Set<string>();
+  const normalized: SourceLanguage[] = [];
+  const extMap = new Map<string, string>();
+  const fileMap = new Map<string, string>();
+
+  for (const def of definitions) {
+    const lang = toSourceLanguage(def);
+    if (!lang.id || seen.has(lang.id)) continue;
+    seen.add(lang.id);
+    normalized.push(lang);
+    for (const ext of lang.extensions) extMap.set(ext, lang.id);
+    for (const filename of lang.filenames || []) fileMap.set(filename, lang.id);
+  }
+
+  customSourceLanguages = normalized;
+  customByExtension = extMap;
+  customByFilename = fileMap;
+  return customSourceLanguages;
+}
+
+export function getCustomLanguages(): readonly SourceLanguage[] {
+  return customSourceLanguages;
+}
+
+export function allSourceLanguages(): readonly SourceLanguage[] {
+  if (customSourceLanguages.length === 0) return sourceLanguages;
+  const overrides = new Map(customSourceLanguages.map((lang) => [lang.id, lang] as const));
+  const merged = sourceLanguages.map((lang) => overrides.get(lang.id) || lang);
+  for (const customLang of customSourceLanguages) {
+    if (!sourceLanguages.some((lang) => lang.id === customLang.id)) merged.push(customLang);
+  }
+  return merged;
+}
 
 export const polyglotLanguages = sourceLanguages.filter((language) => language.externalServer);
 
+export function allPolyglotLanguages(): readonly SourceLanguage[] {
+  return allSourceLanguages().filter((language) => language.externalServer);
+}
+
 export function isPolyglotLanguage(languageId: string): boolean {
-  return polyglotLanguages.some((language) => language.id === languageId) || languageId === "typescript" || languageId === "javascript" || languageId === "node";
+  return allPolyglotLanguages().some((language) => language.id === languageId)
+    || customSourceLanguages.some((language) => language.id === languageId)
+    || languageId === "typescript"
+    || languageId === "javascript"
+    || languageId === "node";
 }
 
 export function languageDisplayName(languageId: string): string {
-  return sourceLanguages.find((language) => language.id === languageId)?.name || languageId;
+  return customSourceLanguages.find((language) => language.id === languageId)?.name
+    || sourceLanguages.find((language) => language.id === languageId)?.name
+    || languageId;
 }
 
 export function sourceLanguage(id: string): SourceLanguage | undefined {
+  const custom = customSourceLanguages.find((language) => language.id === id);
+  if (custom) return custom;
   if (id === "objective-cpp") {
     const cpp = sourceLanguages.find((language) => language.id === "cpp")!;
     const objc = sourceLanguages.find((language) => language.id === "objective-c")!;
@@ -366,11 +635,13 @@ const otherExtensions: Record<string, string> = {
 /** Uses the basename, so a dot in the project directory is never an extension. */
 export function editorLanguageFromPath(path: string): string {
   const name = path.split(/[\\/]/).at(-1)?.toLowerCase() || "";
+  const customNamed = customByFilename.get(name);
+  if (customNamed) return customNamed;
   if (/^dockerfile(?:\..*)?$/.test(name)) return "dockerfile";
   if (/^(?:gnu)?makefile$/.test(name)) return "makefile";
   if (name === "cmakelists.txt") return "cmake";
   const dot = name.lastIndexOf(".");
   if (dot <= 0) return "plaintext";
   const extension = name.slice(dot + 1);
-  return byExtension.get(extension) || otherExtensions[extension] || "plaintext";
+  return customByExtension.get(extension) || byExtension.get(extension) || otherExtensions[extension] || "plaintext";
 }

@@ -65,6 +65,8 @@ function findTaskComments(source) {
   return result;
 }
 
+const HAS_MARKER_RE = /\b(?:TODO|FIXME|HACK|XXX|BUG|NOTE)\b/i;
+
 /**
  * Scans a whole project.
  *
@@ -73,16 +75,26 @@ function findTaskComments(source) {
  */
 async function scanTaskComments(files, { limit = 2000, fileLimit = 4000 } = {}) {
   const results = [];
-  for (const file of files.slice(0, fileLimit)) {
-    let content;
-    try {
-      content = await fsp.readFile(file, "utf8");
-    } catch {
-      continue;
-    }
-    for (const comment of findTaskComments(content)) {
-      results.push({ ...comment, path: file, name: path.basename(file) });
-      if (results.length >= limit) return results;
+  const targets = files.slice(0, fileLimit);
+  const batchSize = 24;
+  for (let start = 0; start < targets.length && results.length < limit; start += batchSize) {
+    const batch = targets.slice(start, start + batchSize);
+    const perFile = await Promise.all(batch.map(async (file) => {
+      let content;
+      try {
+        content = await fsp.readFile(file, "utf8");
+      } catch {
+        return [];
+      }
+      if (!HAS_MARKER_RE.test(content)) return [];
+      const base = path.basename(file);
+      return findTaskComments(content).map((comment) => ({ ...comment, path: file, name: base }));
+    }));
+    for (const comments of perFile) {
+      for (const item of comments) {
+        results.push(item);
+        if (results.length >= limit) return results;
+      }
     }
   }
   return results;

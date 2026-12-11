@@ -2,7 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const { PathGuard } = require("../electron/services/path-guard.cjs");
 const { PolyglotLanguageService, SERVER_CATALOG, findExecutable, incrementalChange, normaliseConfiguration } = require("../electron/services/polyglot-language-service.cjs");
@@ -43,6 +43,22 @@ async function inspect(service: InstanceType<typeof PolyglotLanguageService>, do
 }
 
 describe("polyglot language servers over a real stdio connection", () => {
+  it('uses the project interpreter and variables for the analysis process',async()=>{
+    const {ProjectEnvironmentService}=require('../electron/services/project-environment.cjs');
+    fs.mkdirSync(path.join(root,'.kiwi'));fs.writeFileSync(path.join(root,'.kiwi/project.json'),JSON.stringify({environment:{tools:{python:process.execPath},variables:{KIWI_PROJECT_ENVIRONMENT:'shared'}}}));
+    const environments=new ProjectEnvironmentService(guard,{get:()=>({})});
+    const {service}=harness([],{environments});const doc=payload();await service.open(doc);const state=await inspect(service,doc);
+    expect(state.initialization.initializationOptions.python.pythonPath).toBe(process.execPath);expect(state.environmentMarker).toBe('shared');
+  });
+  it('drops old-version diagnostics and labels current diagnostics with their real source',async()=>{
+    const {service,events}=harness();const doc={...payload(),modelVersion:10};await service.open(doc);await inspect(service,doc);
+    await service.change({...doc,text:'changed',modelVersion:11});
+    const diagnostic={range:{start:{line:0,character:0},end:{line:0,character:1}},severity:1,message:'stale error'};
+    const publish=async(version:number,message:string)=>service.request({...doc,method:'completionItem/resolve',params:{diagnosticsPayload:{uri:pathToFileURL(doc.file).toString(),version,diagnostics:[{...diagnostic,message}]}}});
+    await publish(1,'stale error');await inspect(service,doc);expect(events.some(event=>event.payload.diagnostics?.[0]?.message==='stale error')).toBe(false);
+    await publish(2,'current error');await vi.waitFor(()=>expect(events.some(event=>event.payload.modelVersion===11&&event.payload.diagnostics?.[0]?.message==='current error')).toBe(true));
+    expect(events.find(event=>event.payload.diagnostics?.[0]?.message==='current error').payload.diagnostics[0].source).toBeTruthy();
+  });
   it("enables Kotlin build scripts and communicates the configuration over LSP", async () => {
     const { service } = harness();
     const document = payload("build.gradle.kts", "kotlin", 'plugins { java }');
@@ -55,6 +71,7 @@ describe("polyglot language servers over a real stdio connection", () => {
     const { service, events } = harness();
     const document = payload("main.py", "python", "name = '🐦'\nprint(name)\n");
     expect(await service.open(document)).toMatchObject({ available: true, status: "ready" });
+    await vi.waitFor(()=>expect(events.some(event=>event.payload.diagnostics?.[0]?.message==='fixture diagnostic')).toBe(true));
     await service.change({ ...document, text: "name = '🥝'\nprint(name.upper())\n" });
     await service.save({ root, file: document.file, text: "name = '🥝'\nprint(name.lower())\n" });
     const completion = await service.request({ ...document, method: "textDocument/completion", params: { textDocument: { uri: "file:///outside.py" }, position: { line: 1, character: 5 } } });
@@ -173,11 +190,41 @@ describe("server discovery and configuration", () => {
     services.push(service);
     const rows = await service.status(root);
     expect(rows.map((row: { languageId: string }) => row.languageId).sort()).toEqual([
-      "assembly", "autohotkey", "c", "cpp", "csharp", "dart", "elixir", "gdscript", "go", "javascript", "javascriptreact", "kotlin", "lua", "objective-c", "objective-cpp", "odin", "perl", "php", "powershell", "python", "ruby", "rust", "scala", "shell", "sql", "swift", "terraform", "typescript", "typescriptreact", "zig",
+      "assembly", "autohotkey", "c", "clojure", "cpp", "csharp", "dart", "dockerfile", "elixir", "erlang",
+      "fsharp", "gdscript", "gleam", "go", "groovy", "haskell", "javascript", "javascriptreact", "julia",
+      "kotlin", "lua", "nim", "nix", "objective-c", "objective-cpp", "ocaml", "odin", "perl", "php",
+      "powershell", "python", "ruby", "rust", "scala", "shell", "solidity", "sql", "svelte", "swift",
+      "terraform", "toml", "typescript", "typescriptreact", "v", "vue", "yaml", "zig",
     ]);
     expect(rows.every((row: { docsUrl: string; installHint: string }) => row.docsUrl.startsWith("https://") && row.installHint)).toBe(true);
     expect(rows.find((row: { languageId: string }) => row.languageId === "lua")).toMatchObject({ available: false, status: "disabled" });
     expect(await service.open(payload())).toMatchObject({ available: false, status: "missing" });
+  });
+
+  it("supports custom languages from settings and .kiwi/languages.json", async () => {
+    fs.mkdirSync(path.join(root, ".kiwi"), { recursive: true });
+    fs.writeFileSync(path.join(root, ".kiwi", "languages.json"), JSON.stringify([
+      { id: "kdl", name: "KDL", extensions: ["kdl"], lspCommand: "kdl-lsp" },
+    ]));
+    const service = new PolyglotLanguageService(
+      guard,
+      () => ({
+        customLanguages: [
+          { id: "mydsl", name: "MyDSL", extensions: ["dsl"], languageServer: { command: process.execPath, args: [fixture] } },
+          { id: "nosrv", name: "NoSrv", extensions: ["nosrv"] },
+        ],
+      }),
+      () => undefined,
+      { findExecutable: async () => "" },
+    );
+    services.push(service);
+
+    const cfg = service.configuration("mydsl", root);
+    expect(cfg).toMatchObject({ command: process.execPath, args: [fixture], enabled: true, custom: true });
+
+    const rows = await service.status(root);
+    expect(rows.find((r: any) => r.languageId === "kdl")).toMatchObject({ name: "KDL", custom: true, command: "kdl-lsp" });
+    expect(rows.find((r: any) => r.languageId === "nosrv")).toMatchObject({ name: "NoSrv", custom: true, status: "disabled" });
   });
 
   it("resolves executable names from additional directories and Windows PATHEXT", async () => {

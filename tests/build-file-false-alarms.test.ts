@@ -112,4 +112,22 @@ describe("a POM that is fine", () => {
     expect(problemsIn("pom.xml", '<?xml version="1.0"?>\n<project><modelVersion>4.0.0</modelVersion>\n')).not.toEqual([]);
     expect(problemsIn("pom.xml", pom("  <name>A & B</name>"))).not.toEqual([]);
   });
+
+  it("validates TOML manifests without false positives on valid arrays/tables", () => {
+    quiet("Cargo.toml", "valid Cargo.toml", [
+      "[package]",
+      'name = "kiwi-app"',
+      'version = "0.1.0"',
+      'keywords = [',
+      '  "ide",',
+      '  "editor",',
+      ']',
+      "",
+      "[dependencies]",
+      'serde = { version = "1.0", features = ["derive"] }',
+    ].join("\n"));
+
+    expect(problemsIn("Cargo.toml", "[package]\nname = \"unclosed\n")).not.toEqual([]);
+    expect(problemsIn("Cargo.toml", "[package]\nname = \"a\"\nname = \"b\"\n")).not.toEqual([]);
+  });
 });

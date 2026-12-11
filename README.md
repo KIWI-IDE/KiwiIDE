@@ -21,6 +21,7 @@ Kiwi IDE is a multi-language desktop development environment for Windows, Linux,
 | **Workspace** | Switch between projects while keeping their tabs, terminals, and run configurations separate. Dock tool windows or open them in a separate window. |
 
 See the [workbench tools guide](docs/workbench-tools.md) for macros, structural search, and GitHub Actions.
+See [project environments, diagnostics and tests](docs/language-foundations.md) for shared runtime settings and the multi-language test explorer.
 
 ## Languages
 

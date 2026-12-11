@@ -20,9 +20,10 @@ const capture = screenshotsOnly || process.argv.includes("--capture");
 const gradleModelOnly = process.argv.includes("--gradle-model-only");
 const pythonSyntaxOnly = process.argv.includes("--python-syntax-only");
 const toolsOnly = process.argv.includes("--workbench-tools-only");
+const foundationsOnly = process.argv.includes('--language-foundations-only');
 const gradleOnly = process.argv.includes("--gradle-only") || gradleModelOnly;
 const gradleScript = gradleOnly ? await fs.readFile(path.join(root, "tests", "fixtures", "catalog-build.gradle.kts"), "utf8") : "";
-const cases = toolsOnly ? [["macro.txt", "plaintext", "first\nmuch longer second", null]] : pythonSyntaxOnly ? [
+const cases = foundationsOnly ? [] : toolsOnly ? [["macro.txt", "plaintext", "first\nmuch longer second", null]] : pythonSyntaxOnly ? [
   ["main.py", "python", await fs.readFile(path.join(root, "tests", "fixtures", "python-game-ui.py"), "utf8"), null],
 ] : gradleModelOnly ? [
   ["model.gradle.kts", "kotlin", "extensions.configure<DemoExtension> {\n    gre", "greeting"],
@@ -121,7 +122,11 @@ async function press(cdp, key, code, windowsVirtualKeyCode, modifiers = 0) {
 
 await fs.mkdir(path.join(project, ".kiwi"), { recursive: true });
 await fs.mkdir(userData, { recursive: true });
-if (!gradleOnly) await fs.writeFile(path.join(project, ".kiwi", "language.json"), JSON.stringify({ version: 1, language: toolsOnly ? "javascript" : "python" }));
+if (!gradleOnly) await fs.writeFile(path.join(project, ".kiwi", "language.json"), JSON.stringify({ version: 1, language: toolsOnly || foundationsOnly ? "javascript" : "python" }));
+if(foundationsOnly){
+  await fs.writeFile(path.join(project,'.kiwi/project.json'),JSON.stringify({environment:{tools:{node:process.execPath},variables:{KIWI_FOUNDATION:'KIWI_ENVIRONMENT_OK'}}}));
+  await fs.writeFile(path.join(project,'example.test.cjs'),"const {test}=require('node:test');const assert=require('node:assert/strict');test('environment is shared',()=>assert.equal(process.env.KIWI_FOUNDATION,'KIWI_ENVIRONMENT_OK'));test('intentional failure',()=>assert.fail('fixture failure details'));\n");
+}
 if (toolsOnly) {
   await fs.writeFile(path.join(project, "package.json"), JSON.stringify({ name: "kiwi-tools-fixture", private: true }));
   await fs.writeFile(path.join(project, "search.ts"), '// console.log(fake)\nconst text = "console.log(fake)";\nconsole . log(first);\nconsole.log(second);\n');
@@ -170,6 +175,45 @@ try {
   const cdp = await windowFor("editor");
   await cdp.send("Page.bringToFront");
   await until(() => evaluate(cdp, "Boolean(document.querySelector('.workspace-project-tree.active'))"), 30_000, "project tree");
+  if(foundationsOnly){
+    const environment=await evaluate(cdp,`window.kiwi.project.environment(${JSON.stringify(project)})`,true);
+    assert(environment.tools.some(tool=>tool.name==='node'&&tool.selected&&tool.available));
+    await evaluate(cdp,`window.kiwi.terminal.start(${JSON.stringify(project)},'foundations')`,true);
+    await evaluate(cdp,`window.kiwi.terminal.execute({root:${JSON.stringify(project)},sessionId:'foundations',command:'node -e "console.log(process.env.KIWI_FOUNDATION)"'})`,true);
+    await until(()=>evaluate(cdp,`window.kiwi.terminal.snapshot(${JSON.stringify(project)},'foundations').then(snapshot=>snapshot.output.includes('KIWI_ENVIRONMENT_OK'))`,true),15000,'shared terminal environment');
+    await evaluate(cdp,`document.querySelector('.activity-top button[aria-label="Tests"]').click()`);
+    await until(()=>evaluate(cdp,`Boolean(document.querySelector('.test-suite'))`),15000,'multi-language test discovery');
+    await evaluate(cdp,`document.querySelector('button[title="Alle Tests ausführen"]').click()`);
+    await until(()=>evaluate(cdp,`document.querySelectorAll('.test-case-details').length===2`),20000,'test results in the workbench');
+    const reports=await evaluate(cdp,`window.kiwi.tests.results(${JSON.stringify(project)})`,true);
+    assert.equal(reports.flatMap(report=>report.cases).filter(test=>test.status==='failed').length,1);
+    await evaluate(cdp,`document.querySelector('.test-case-details.failed summary').click()`);
+    await until(()=>evaluate(cdp,`document.querySelector('.test-case-details.failed pre')?.textContent.includes('fixture failure details')`),5000,'expanded test failure details');
+    // Capture this renderer's clipboard write without touching the user's clipboard.
+    await evaluate(cdp,`Object.defineProperty(navigator.clipboard,'writeText',{configurable:true,value:async text=>{window.__copiedTestFailure=text;}});document.querySelector('.copy-test-failure').click()`);
+    await until(()=>evaluate(cdp,`window.__copiedTestFailure?.includes('intentional failure') && window.__copiedTestFailure.includes('fixture failure details') && document.querySelector('.copy-test-failure').textContent.includes('Copied')`),5000,'copy test failure and stack trace');
+    await evaluate(cdp,`Object.defineProperty(navigator.clipboard,'writeText',{configurable:true,value:async()=>{throw new Error('clipboard unavailable');}});document.querySelector('.copy-test-failure').click()`);
+    await until(()=>evaluate(cdp,`document.querySelector('.copy-test-failure').textContent.includes('Copy failed')`),5000,'clipboard error feedback');
+    const historyBefore=await evaluate(cdp,`window.kiwi.tests.history(${JSON.stringify(project)})`,true);
+    await evaluate(cdp,`document.querySelector('.rerun-failed').click()`);
+    await until(()=>evaluate(cdp,`window.kiwi.tests.history(${JSON.stringify(project)}).then(history=>history.runs.length>${historyBefore.runs.length})`,true),20000,'rerun failed tests');
+    await evaluate(cdp,`window.kiwi.panel.openWindow(${JSON.stringify(project)})`,true);
+    const panel=await windowFor('panel');
+    await until(()=>evaluate(panel,`Boolean(document.querySelector('.copy-test-failure'))`),10000,'copy control in detached test window');
+    const panelHistory=await evaluate(cdp,`window.kiwi.tests.history(${JSON.stringify(project)})`,true);
+    await evaluate(panel,`Object.defineProperty(navigator.clipboard,'writeText',{configurable:true,value:async text=>{window.__copiedTestFailure=text;}});document.querySelector('.copy-test-failure').click()`);
+    await until(()=>evaluate(panel,`window.__copiedTestFailure?.includes('fixture failure details') && document.querySelector('.copy-test-failure').textContent.includes('Copied')`),5000,'copy from detached test window');
+    assert.equal((await evaluate(cdp,`window.kiwi.tests.history(${JSON.stringify(project)})`,true)).runs.length,panelHistory.runs.length,'Copy must not rerun the test');
+    await evaluate(panel,'setTimeout(()=>window.kiwi.panel.closeWindow(),50);true');
+    const screenshot=await cdp.send('Page.captureScreenshot',{format:'png'});await fs.writeFile(path.join(root,'.kiwi/language-foundations-tests.png'),Buffer.from(screenshot.data,'base64'));
+    await evaluate(cdp,`window.kiwi.app.openSettings(${JSON.stringify(project)})`,true);const settings=await windowFor('settings');
+    await until(()=>evaluate(settings,`(()=>{const button=[...document.querySelectorAll('button')].find(item=>item.textContent?.trim()==='Sprachen & Sprachserver');button?.click();return Boolean(button);})()`),10000,'language settings');
+    await until(()=>evaluate(settings,`Boolean(document.querySelector('[aria-label="Project executable path"]'))`),10000,'project runtime controls');
+    assert(await evaluate(settings,`document.body.textContent.includes('Custom test runner')`));
+    const settingsShot=await settings.send('Page.captureScreenshot',{format:'png'});await fs.writeFile(path.join(root,'.kiwi/language-foundations-settings.png'),Buffer.from(settingsShot.data,'base64'));
+    await evaluate(settings,'setTimeout(()=>window.kiwi.app.close(),50);true');
+    console.log('Language foundations passed: shared runtime and real PTY environment, discovered tests, structured failures, rerun failed tests and settings controls.');
+  }
   if (gradleModelOnly) {
     await until(async () => {
       const state = await evaluate(cdp, `window.kiwi.project.gradleEditorModel(${JSON.stringify(project)})`, true);
@@ -299,7 +343,7 @@ try {
   }
   const health = await evaluate(cdp, "window.kiwi.app.health()", true);
   if (!gradleOnly) assert.equal(health.language.sessions, 0, "A non-Java project must not start JDT LS.");
-  console.log(toolsOnly ? "Workbench tools passed: recorded macro, persistent shortcut, replay across line lengths, one-step undo, structural preview, selected replacement and project undo." : pythonSyntaxOnly ? "Python diagnostics passed: multiline calls accepted, real syntax errors marked, repaired markers cleared, completion help visible." : gradleOnly ? "Gradle Kotlin completion passed: reported script, live catalog aliases, visible suggestions and accepted edits." : screenshotsOnly ? "Hybrid editor screenshots saved: .kiwi/polyglot-editor.png and .kiwi/polyglot-settings.png." : `Hybrid editor smoke passed: ${cases.length} file languages, all 11 native families, local completions and web workers.`);
+  if (!foundationsOnly) console.log(toolsOnly ? "Workbench tools passed: recorded macro, persistent shortcut, replay across line lengths, one-step undo, structural preview, selected replacement and project undo." : pythonSyntaxOnly ? "Python diagnostics passed: multiline calls accepted, real syntax errors marked, repaired markers cleared, completion help visible." : gradleOnly ? "Gradle Kotlin completion passed: reported script, live catalog aliases, visible suggestions and accepted edits." : screenshotsOnly ? "Hybrid editor screenshots saved: .kiwi/polyglot-editor.png and .kiwi/polyglot-settings.png." : `Hybrid editor smoke passed: ${cases.length} file languages, all 11 native families, local completions and web workers.`);
 } catch (error) {
   if (pythonSyntaxOnly) {
     console.error('Python buffer at failure:', await fs.readFile(path.join(project, 'main.py'), 'utf8').catch(() => 'unavailable'));

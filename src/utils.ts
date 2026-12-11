@@ -380,6 +380,214 @@ export function parseJavaDiagnostics(output: string): Diagnostic[] {
   return diagnostics;
 }
 
+const KNOWN_COMPILER_EXTENSIONS = new Set([
+  "c", "cc", "cpp", "cxx", "c++", "h", "hh", "hpp", "hxx", "ipp", "tpp", "m", "mm",
+  "rs", "go", "kt", "kts", "py", "pyw", "ts", "tsx", "mts", "cts", "js", "jsx", "mjs", "cjs",
+  "cs", "csx", "fs", "fsx", "zig", "swift", "dart", "lua", "rb", "pl", "pm", "t", "ex", "exs",
+  "scala", "sc", "odin", "hs", "lhs", "ml", "mli", "nim", "jl", "v", "gleam", "sol",
+  "sh", "bash", "zsh", "ps1", "psm1", "php", "phtml", "r", "sql", "tf", "hcl", "asm", "s", "ahk", "gd", "groovy", "clj", "erl",
+]);
+
+function resolveDiagnosticPath(rawPath: string, workspaceRoot: string): string {
+  const cleaned = normalizeBuildPath(rawPath).replace(/^file:\/\//i, "");
+  const normalized = normalizeBuildPath(cleaned);
+  if (!workspaceRoot) return normalized;
+  if (/^[A-Za-z]:[\\/]/.test(normalized) || normalized.startsWith("/") || normalized.startsWith("\\\\")) {
+    return normalized;
+  }
+  const sep = workspaceRoot.includes("\\") && !workspaceRoot.includes("/") ? "\\" : "/";
+  const base = workspaceRoot.replace(/[\\/]+$/, "");
+  const rel = normalized.replace(/^\.[\\/]/, "");
+  return `${base}${sep}${rel.replace(/[\\/]+/g, sep)}`;
+}
+
+/**
+ * Extracts structured compiler, linter, and runtime error diagnostics across
+ * Java and all polyglot toolchains (Rust, Go, TypeScript, Python, C/C++, C#,
+ * Kotlin, PHP, Zig, Swift, Dart, Lua, Ruby, Perl, PowerShell, Bash, etc.).
+ */
+export function parseCompilerDiagnostics(output: string, workspaceRoot = ""): Diagnostic[] {
+  const javaDiagnostics = parseJavaDiagnostics(output);
+  const diagnostics: Diagnostic[] = [...javaDiagnostics];
+  const seen = new Set<string>(
+    javaDiagnostics.map((item) => `${item.path.toLocaleLowerCase()}:${item.line}:${item.column}:${item.message}`),
+  );
+  const lines = stripAnsi(output).split(/\r?\n/);
+
+  const push = (
+    rawPath: string,
+    line: number,
+    column: number,
+    severity: Diagnostic["severity"],
+    message: string,
+    source?: string,
+  ) => {
+    const trimmedPath = String(rawPath || "").trim();
+    if (!trimmedPath || /^(?:https?|wss?|file|devtools):\/\/$/i.test(trimmedPath)) return;
+    if (/\.java$/i.test(trimmedPath)) return;
+    const resolved = resolveDiagnosticPath(trimmedPath, workspaceRoot);
+    const safeLine = Math.max(1, Number(line) || 1);
+    const safeCol = Math.max(1, Number(column) || 1);
+    const cleanMsg = String(message || "").trim() || "Compilerfehler";
+    const key = `${resolved.toLocaleLowerCase()}:${safeLine}:${safeCol}:${cleanMsg}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    diagnostics.push({
+      path: resolved,
+      line: safeLine,
+      column: safeCol,
+      severity,
+      ...(source ? { source } : {}),
+      message: cleanMsg,
+    });
+  };
+
+  for (let index = 0; index < lines.length; index += 1) {
+    const line = lines[index].trimEnd();
+    if (!line.trim()) continue;
+
+    // 1. Rust (rustc / cargo): `error[E0308]: msg` or `warning: msg` followed by `  --> src/main.rs:12:5`
+    const rustHead = line.match(/^(error|warning)(?:\[([A-Z]\d+)\])?:\s*(.+)$/i);
+    if (rustHead) {
+      for (let ahead = 1; ahead <= 3 && index + ahead < lines.length; ahead += 1) {
+        const loc = lines[index + ahead].match(/^\s*-->\s+(.+?):(\d+):(\d+)\s*$/);
+        if (loc) {
+          const code = rustHead[2] ? `[${rustHead[2]}] ` : "";
+          push(
+            loc[1],
+            Number(loc[2]),
+            Number(loc[3]),
+            rustHead[1].toLowerCase() === "warning" ? "warning" : "error",
+            `${code}${rustHead[3].trim()}`,
+            "rustc",
+          );
+          index += ahead;
+          break;
+        }
+      }
+      continue;
+    }
+
+    // 2. TypeScript / C# / MSBuild `file(line,col): error CODE: message`
+    const parenDiagnostic = line.match(/^((?:[A-Za-z]:[\\/])?[^()\r\n]+\.[A-Za-z0-9_+]+)\((\d+),(\d+)\):\s*(error|warning|info)\s+(.+?)(?:\s+\[[^\]]+\])?$/i);
+    if (parenDiagnostic) {
+      const ext = parenDiagnostic[1].split(".").pop()?.toLowerCase() || "";
+      if (KNOWN_COMPILER_EXTENSIONS.has(ext)) {
+        const sev = parenDiagnostic[4].toLowerCase();
+        push(
+          parenDiagnostic[1],
+          Number(parenDiagnostic[2]),
+          Number(parenDiagnostic[3]),
+          sev === "warning" ? "warning" : sev === "info" ? "info" : "error",
+          parenDiagnostic[5],
+          ext === "cs" || ext === "csx" || ext === "fs" ? "dotnet" : "tsc",
+        );
+        continue;
+      }
+    }
+
+    // 3. Python `compileall` single-line `[Sorry: ]SyntaxError: msg (file.py, line 12)`
+    const pyCompile = line.match(/^(?:Sorry:\s+)?(SyntaxError|IndentationError|TabError):\s*(.+?)\s*\(([^,()]+\.pyw?),\s*line\s+(\d+)\)\s*$/);
+    if (pyCompile) {
+      push(pyCompile[3], Number(pyCompile[4]), 1, "error", `${pyCompile[1]}: ${pyCompile[2]}`, "Python");
+      continue;
+    }
+
+    // 4. Python traceback: `  File "main.py", line 12` followed by `<Error>: <message>`
+    const pyTrace = line.match(/^\s*File\s+"([^"]+\.pyw?)",\s*line\s+(\d+)(?:,\s*in\s+(.+))?$/);
+    if (pyTrace) {
+      let msg = "";
+      for (let ahead = 1; ahead <= 4 && index + ahead < lines.length; ahead += 1) {
+        const nextLine = lines[index + ahead].trim();
+        if (!nextLine || /^\s*File\s+"/.test(lines[index + ahead])) break;
+        const errLine = nextLine.match(/^([A-Za-z_]*(?:Error|Exception|Warning)):\s*(.*)$/);
+        if (errLine) {
+          msg = nextLine;
+          break;
+        }
+      }
+      if (msg) {
+        push(pyTrace[1], Number(pyTrace[2]), 1, /Warning:/i.test(msg) ? "warning" : "error", msg, "Python");
+      }
+      continue;
+    }
+
+    // 5. PHP: `Parse error: ... in /path/file.php on line 12`
+    const phpDiag = line.match(/^(?:Parse|Fatal|Warning|Notice|Deprecated)\s*(?:error)?:\s*(.+?)\s+in\s+(.+?\.php\w*)\s+on\s+line\s+(\d+)\s*$/i);
+    if (phpDiag) {
+      const sev: Diagnostic["severity"] = /^(?:Warning|Notice|Deprecated)/i.test(line) ? "warning" : "error";
+      push(phpDiag[2], Number(phpDiag[3]), 1, sev, phpDiag[1], "PHP");
+      continue;
+    }
+
+    // 6. Kotlin (`kotlinc`): `e: file:///.../Main.kt:12:5 message` or `w: Main.kt:12:5 message`
+    const ktDiag = line.match(/^([ew]):\s*(?:file:\/\/\/?)?((?:[A-Za-z]:[\\/])?[^:\r\n]+\.kts?):(\d+):(\d+)\s+(.+)$/);
+    if (ktDiag) {
+      push(
+        ktDiag[2],
+        Number(ktDiag[3]),
+        Number(ktDiag[4]),
+        ktDiag[1] === "w" ? "warning" : "error",
+        ktDiag[5],
+        "kotlinc",
+      );
+      continue;
+    }
+
+    // 7. Shell / Bash (`bash -n`): `main.sh: line 12: message`
+    const bashDiag = line.match(/^((?:[A-Za-z]:[\\/])?[^:\r\n]+\.(?:sh|bash|zsh)):\s*line\s+(\d+):\s*(.+)$/i);
+    if (bashDiag) {
+      push(bashDiag[1], Number(bashDiag[2]), 1, "error", bashDiag[3], "bash");
+      continue;
+    }
+
+    // 8. Perl (`perl -c`): `message at main.pl line 12`
+    const perlDiag = line.match(/^(.+?)\s+at\s+((?:[A-Za-z]:[\\/])?[^:\r\n]+\.(?:pl|pm|t))\s+line\s+(\d+)(?:,\s*(.*))?$/);
+    if (perlDiag) {
+      push(
+        perlDiag[2],
+        Number(perlDiag[3]),
+        1,
+        /warning/i.test(perlDiag[1]) ? "warning" : "error",
+        perlDiag[4] ? `${perlDiag[1]} (${perlDiag[4]})` : perlDiag[1],
+        "perl",
+      );
+      continue;
+    }
+
+    // 9. PowerShell: `At C:\path\main.ps1:12 char:5`
+    const psDiag = line.match(/^(?:At|In)\s+((?:[A-Za-z]:[\\/])?[^:\r\n]+\.psm?1):(\d+)\s+(?:char|Zeichen):(\d+)\s*$/i);
+    if (psDiag) {
+      let msg = "";
+      for (let back = 1; back <= 2 && index - back >= 0; back += 1) {
+        const prev = lines[index - back].trim();
+        if (prev && !/^At\s+/.test(prev) && !/^[+~^]+$/.test(prev)) {
+          msg = prev.replace(/^ParserError:\s*/i, "");
+          break;
+        }
+      }
+      push(psDiag[1], Number(psDiag[2]), Number(psDiag[3]), "error", msg || "PowerShell-Fehler", "PowerShell");
+      continue;
+    }
+
+    // 10. Generic GCC/Clang/Go/TSC-colon/Zig/Swift/Dart/Nim/Scala/Odin/Lua/Ruby:
+    // `path/file.ext:line[:col]: [error|warning|...] message`
+    const generic = line.match(/^(?:luac:\s*)?((?:[A-Za-z]:[\\/])?[^:\r\n]+\.[A-Za-z0-9_+]+):(\d+):(?:(\d+):)?\s*(?:-\s*)?(?:(fatal error|syntax error|error|warning|warnung|fehler|note|hint)\s*(?:[A-Z]+\d+)?:\s*)?(.+)$/i);
+    if (generic) {
+      const candidatePath = generic[1].trim();
+      if (/^(?:https?|wss?|ftp):|^\s*-->/i.test(candidatePath)) continue;
+      const ext = candidatePath.split(".").pop()?.toLowerCase() || "";
+      const rawSeverity = (generic[4] || "").toLowerCase();
+      if (!rawSeverity && !KNOWN_COMPILER_EXTENSIONS.has(ext)) continue;
+      if (rawSeverity === "note" || rawSeverity === "hint") continue;
+      const severity: Diagnostic["severity"] = rawSeverity === "warning" || rawSeverity === "warnung" ? "warning" : "error";
+      push(candidatePath, Number(generic[2]), Number(generic[3] || 1), severity, generic[5], ext || "Compiler");
+    }
+  }
+
+  return diagnostics;
+}
+
 export interface BuildQuickFix {
   kind: "implement-interface";
   sourceType: string;
@@ -389,7 +597,7 @@ export interface BuildQuickFix {
 
 export interface BuildReport {
   status: "idle" | "running" | "success" | "failed";
-  tool: "Maven" | "Gradle" | "Java";
+  tool: "Maven" | "Gradle" | "Java" | string;
   title: string;
   detail: string;
   command: string;
@@ -433,18 +641,30 @@ export function groupBuildOutputByModule(output: string): BuildOutputGroup[] {
 
 export function parseBuildReport(
   output: string,
-  options: { running?: boolean; exitCode?: number | null } = {},
+  options: { running?: boolean; exitCode?: number | null; workspaceRoot?: string } = {},
 ): BuildReport {
   const raw = stripAnsi(output).trim();
-  const diagnostics = parseJavaDiagnostics(raw);
+  const diagnostics = parseCompilerDiagnostics(raw, options.workspaceRoot || "");
   const tool = /\bmvn(?:\.cmd)?\b|Scanning for projects|maven-/i.test(raw)
     ? "Maven"
     : /\bgradle(?:w|\.bat)?\b|Gradle Daemon|Task :/i.test(raw)
       ? "Gradle"
-      : "Java";
+      : /\bcargo\b|\brustc\b/i.test(raw)
+        ? "Cargo"
+        : /\bgo(?:\.exe)?\s+(?:build|test|run)\b/i.test(raw)
+          ? "Go"
+          : /\btsc\b|error TS\d+/i.test(raw)
+            ? "TypeScript"
+            : /\bpython(?:\d|\b)|compileall|Traceback \(most recent call last\)/i.test(raw)
+              ? "Python"
+              : /\bdotnet\b|\bcsc\b/i.test(raw)
+                ? ".NET"
+                : /\b(?:clang|gcc|g\+\+|cmake)\b/i.test(raw)
+                  ? "C/C++"
+                  : "Java";
   const failed = options.exitCode !== undefined && options.exitCode !== null
     ? options.exitCode !== 0
-    : /BUILD FAILURE|COMPILATION ERROR|\berror:\s/i.test(raw);
+    : /BUILD FAILURE|COMPILATION ERROR|\berror:\s|\bfatal error:\s|error\[[A-Z]\d+\]:/i.test(raw);
   const succeeded = options.exitCode === 0 || /BUILD SUCCESS|BUILD SUCCESSFUL/i.test(raw);
   const status: BuildReport["status"] = options.running
     ? "running"
@@ -469,7 +689,7 @@ export function parseBuildReport(
         ? diagnostics.length === 1 ? "1 Compilerfehler" : diagnostics.length > 1 ? `${diagnostics.length} Compilerfehler` : "Build fehlgeschlagen"
         : "Noch kein Build";
   const detail = firstDiagnostic
-    ? explainJavaDiagnostic(firstDiagnostic)
+    ? (/\.java$/i.test(firstDiagnostic.path) ? explainJavaDiagnostic(firstDiagnostic) : firstDiagnostic.message)
     : status === "success"
       ? "Das Projekt wurde ohne Fehler gebaut."
       : status === "running"

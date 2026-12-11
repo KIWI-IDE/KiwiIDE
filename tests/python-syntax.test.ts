@@ -219,4 +219,15 @@ describe("instant Python syntax check", () => {
     const problems = clean(code);
     expect(problems.some((p) => p.message.includes("True"))).toBe(true);
   });
+
+  it("detects empty f-string expressions, unclosed braces, assignment in conditions, dangling except/elif, and top-level await", () => {
+    expect(clean('msg = f"hello {}"\n').some((p) => p.kind === "fstring-empty-expression")).toBe(true);
+    expect(clean('msg = f"hello {name"\n').some((p) => p.kind === "unterminated-fstring" && p.message.includes("„{“"))).toBe(true);
+    expect(clean('msg = f"{value:02d} {1 + 2}"\n')).toEqual([]);
+    expect(clean("if count = 5:\n    pass\n").some((p) => p.kind === "invalid-syntax" && p.message.includes("Bedingung"))).toBe(true);
+    expect(clean("if count := 5:\n    pass\n")).toEqual([]);
+    expect(clean("else:\n    pass\n").some((p) => p.kind === "invalid-syntax" && p.message.includes("else"))).toBe(true);
+    expect(clean("def f():\n    await fetch()\n").some((p) => p.kind === "scope-error")).toBe(true);
+    expect(clean("async def f():\n    await fetch()\n")).toEqual([]);
+  });
 });

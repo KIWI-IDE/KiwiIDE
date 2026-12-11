@@ -152,7 +152,7 @@ describe("polyglot model lifecycle", () => {
     await vi.waitFor(() => expect(h.api.polyglot.open).toHaveBeenCalledTimes(1));
     h.edit("def updated(): pass\npri");
     const result = await h.provide();
-    expect(h.api.polyglot.change).toHaveBeenCalledWith({ root: "C:\\project", file: "C:\\project\\main.py", text: "def updated(): pass\npri" });
+    expect(h.api.polyglot.change).toHaveBeenCalledWith({ root: "C:\\project", file: "C:\\project\\main.py", text: "def updated(): pass\npri", modelVersion:2 });
     expect(h.api.polyglot.change.mock.invocationCallOrder[0]).toBeLessThan(h.api.polyglot.request.mock.invocationCallOrder[0]);
     expect(result.suggestions.filter((item: any) => item.label === "print")).toHaveLength(1);
   });
@@ -219,5 +219,67 @@ describe("polyglot model lifecycle", () => {
     const resolved = await h.completions.get("python").resolveCompletionItem(response.suggestions[0], { isCancellationRequested: false, onCancellationRequested: () => ({ dispose() {} }) });
     expect(resolved.detail).toBe("library function");
     expect(h.api.polyglot.request.mock.calls[1][0].params).toEqual(original);
+  });
+
+  it("registers missing Monaco grammars and reclassifies open models on syncCustomLanguages", async () => {
+    const registered = new Map<string, any>();
+    const configs = new Map<string, any>();
+    const tokens = new Map<string, any>();
+    const customModel = {
+      uri: { scheme: "file", fsPath: "C:\\project\\app.dsl", toString: () => "file:///C:/project/app.dsl" },
+      languageId: "plaintext",
+      getLanguageId() { return this.languageId; },
+      getValue: () => "fn hello() {}",
+      getVersionId: () => 1,
+      getWordUntilPosition: () => ({ word: "", startColumn: 1, endColumn: 1 }),
+      getLineContent: () => "",
+      isDisposed: () => false,
+      onDidChangeContent: () => ({ dispose: () => undefined }),
+      onWillDispose: () => ({ dispose: () => undefined }),
+    };
+    const languages = {
+      getLanguages: () => [{ id: "python" }],
+      register: (def: any) => { registered.set(def.id, def); },
+      setLanguageConfiguration: (id: string, cfg: any) => { configs.set(id, cfg); },
+      setMonarchTokensProvider: (id: string, tok: any) => { tokens.set(id, tok); },
+      CompletionItemKind: kinds,
+      CompletionItemInsertTextRule: { InsertAsSnippet: 4 },
+      registerCompletionItemProvider: () => ({ dispose: () => undefined }),
+      registerHoverProvider: () => ({ dispose: () => undefined }),
+      registerDefinitionProvider: () => ({ dispose: () => undefined }),
+      registerReferenceProvider: () => ({ dispose: () => undefined }),
+      registerDocumentFormattingEditProvider: () => ({ dispose: () => undefined }),
+      registerDocumentSymbolProvider: () => ({ dispose: () => undefined }),
+      registerSignatureHelpProvider: () => ({ dispose: () => undefined }),
+      registerCodeLensProvider: () => ({ dispose: () => undefined }),
+    };
+    const monaco = {
+      languages,
+      editor: {
+        getModels: () => [customModel],
+        onDidCreateModel: () => ({ dispose: () => undefined }),
+        onDidChangeModelLanguage: () => ({ dispose: () => undefined }),
+        setModelLanguage: (model: any, id: string) => { model.languageId = id; },
+        setModelMarkers: vi.fn(),
+      },
+      MarkerSeverity: { Error: 8, Warning: 4, Info: 2, Hint: 1 },
+      Uri: { parse: (uri: string) => ({ fsPath: uri }) },
+    } as any;
+    const api = { polyglot: { open: vi.fn(async () => ({ available: false, status: "missing" })), change: vi.fn(async () => true), close: vi.fn(async () => true), request: vi.fn(), cancel: vi.fn(), onDiagnostics: () => () => undefined, onStatus: () => () => undefined } } as any;
+
+    const controller = registerPolyglotLanguageProviders(monaco, api, () => "C:\\project");
+    controllers.push(controller);
+    expect(registered.has("zig")).toBe(true);
+    expect(registered.has("haskell")).toBe(true);
+    expect(configs.has("zig")).toBe(true);
+    expect(tokens.has("haskell")).toBe(true);
+
+    controller.syncCustomLanguages([
+      { id: "mydsl", name: "MyDSL", extensions: ["dsl"], keywords: ["fn", "let"], lineComment: "//", syntaxProfile: "c-like" },
+    ]);
+    expect(registered.has("mydsl")).toBe(true);
+    expect(customModel.languageId).toBe("mydsl");
+
+    controller.syncCustomLanguages([]);
   });
 });

@@ -21,6 +21,7 @@ import {
   withLoadedChildren,
   languageFromPath,
   parseBuildReport,
+  parseCompilerDiagnostics,
   parseJavaDiagnostics,
   remapExpandedExplorerPaths,
   removeTreeNode,
@@ -684,5 +685,67 @@ describe("telling six installed JDKs apart", () => {
 
   it("still says something for a JDK whose version could not be read", () => {
     expect(jdkChoiceLabel({ major: 0, path: "D:/kaputt" })).toBe("Java ? · D:/kaputt");
+  });
+});
+
+describe("multi-language compiler & runtime error parser", () => {
+  it("parses Rust/Cargo, TypeScript, C#, Python, Kotlin, PHP, Bash, Perl, PowerShell, Go, and C++ errors", () => {
+    const workspace = "C:\\repo";
+    const rust = parseCompilerDiagnostics([
+      "error[E0308]: mismatched types",
+      " --> src/main.rs:12:9",
+      "warning: unused variable: `x`",
+      " --> src/lib.rs:4:5",
+    ].join("\n"), workspace);
+    expect(rust).toEqual([
+      expect.objectContaining({ path: "C:\\repo\\src\\main.rs", line: 12, column: 9, severity: "error", source: "rustc" }),
+      expect.objectContaining({ path: "C:\\repo\\src\\lib.rs", line: 4, column: 5, severity: "warning", source: "rustc" }),
+    ]);
+
+    const tscAndDotnet = parseCompilerDiagnostics([
+      "src/app.ts(10,3): error TS2322: Type 'string' is not assignable to type 'number'.",
+      "Program.cs(5,12): error CS1002: ; expected [C:\\repo\\App.csproj]",
+    ].join("\n"), workspace);
+    expect(tscAndDotnet).toEqual([
+      expect.objectContaining({ path: "C:\\repo\\src\\app.ts", line: 10, column: 3, severity: "error" }),
+      expect.objectContaining({ path: "C:\\repo\\Program.cs", line: 5, column: 12, severity: "error" }),
+    ]);
+
+    const python = parseCompilerDiagnostics([
+      "Traceback (most recent call last):",
+      '  File "C:\\repo\\main.py", line 14, in <module>',
+      "    run()",
+      "ZeroDivisionError: division by zero",
+      "Sorry: IndentationError: expected an indented block (broken.py, line 3)",
+    ].join("\n"), workspace);
+    expect(python).toEqual([
+      expect.objectContaining({ path: "C:\\repo\\main.py", line: 14, severity: "error", message: "ZeroDivisionError: division by zero" }),
+      expect.objectContaining({ path: "C:\\repo\\broken.py", line: 3, severity: "error" }),
+    ]);
+
+    const others = parseCompilerDiagnostics([
+      "Main.kt:4:7: error: unresolved reference: foo",
+      "Parse error: syntax error, unexpected '}' in C:\\repo\\index.php on line 9",
+      "main.sh: line 7: syntax error: unexpected end of file",
+      "Bareword found where operator expected at script.pl line 8, near \"bad\"",
+      "ParserError: Missing closing '}' in statement block.",
+      "At C:\\repo\\build.ps1:15 char:2",
+      "main.go:22:5: undefined: println",
+      "src/main.cpp:31:10: error: expected ';' before '}' token",
+    ].join("\n"), workspace);
+    expect(others.map((d) => [d.line, d.column, d.severity])).toEqual([
+      [4, 7, "error"],
+      [9, 1, "error"],
+      [7, 1, "error"],
+      [8, 1, "error"],
+      [15, 2, "error"],
+      [22, 5, "error"],
+      [31, 10, "error"],
+    ]);
+
+    const report = parseBuildReport("cargo build\nerror[E0425]: cannot find value\n --> src/main.rs:2:5", { exitCode: 1, workspaceRoot: workspace });
+    expect(report.tool).toBe("Cargo");
+    expect(report.status).toBe("failed");
+    expect(report.diagnostics).toHaveLength(1);
   });
 });

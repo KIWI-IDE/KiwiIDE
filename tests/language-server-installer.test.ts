@@ -62,9 +62,14 @@ describe("local language server installation", () => {
   it("installs all managed npm and native toolchain language servers via installAllLanguageServers", async () => {
     const run = vi.fn(async () => ({ code: 0, stdout: "", stderr: "", output: "" }));
     const summary = await installAllLanguageServers(root, { run });
-    expect(summary.total).toBe(9);
-    expect(summary.installed).toBe(9);
+    expect(summary.total).toBe(14);
+    expect(summary.installed).toBe(14);
     expect(summary.results.typescript.installed).toBe(true);
+    expect(summary.results.vue.installed).toBe(true);
+    expect(summary.results.svelte.installed).toBe(true);
+    expect(summary.results.yaml.installed).toBe(true);
+    expect(summary.results.dockerfile.installed).toBe(true);
+    expect(summary.results.solidity.installed).toBe(true);
     expect(summary.results.rust.installed).toBe(true);
     expect(summary.results.go.installed).toBe(true);
     expect(summary.results.csharp.installed).toBe(true);

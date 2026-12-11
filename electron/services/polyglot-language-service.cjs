@@ -15,13 +15,66 @@ const ALLOWED_REQUESTS = new Set([
   "textDocument/signatureHelp", "textDocument/definition", "textDocument/declaration",
   "textDocument/typeDefinition", "textDocument/implementation", "textDocument/references",
   "textDocument/documentSymbol", "textDocument/formatting", "textDocument/rangeFormatting",
-  "textDocument/rename", "textDocument/prepareRename", "textDocument/codeAction", "workspace/symbol",
+  "textDocument/rename", "textDocument/prepareRename", "textDocument/codeAction",
+  "codeAction/resolve", "textDocument/semanticTokens/full", "workspace/symbol",
 ]);
 
-function normaliseConfiguration(settings, languageId) {
+function readWorkspaceCustomLanguages(root) {
+  if (!root) return [];
+  try {
+    const raw = require("node:fs").readFileSync(path.join(root, ".kiwi", "languages.json"), "utf8");
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : Array.isArray(parsed?.languages) ? parsed.languages : [];
+  } catch {
+    return [];
+  }
+}
+
+function customLanguagesFor(settings, root = "") {
+  const fromSettings = Array.isArray(settings?.customLanguages) ? settings.customLanguages : [];
+  const fromWorkspace = readWorkspaceCustomLanguages(root);
+  const byId = new Map();
+  for (const item of [...fromSettings, ...fromWorkspace]) {
+    if (item && typeof item.id === "string" && item.id.trim()) {
+      byId.set(item.id.trim().toLowerCase(), item);
+    }
+  }
+  return [...byId.values()];
+}
+
+function normaliseConfiguration(settings, languageId, options = {}) {
   const server = serverForLanguage(languageId);
-  if (!server) throw new Error(`Für ${languageId} ist kein Sprachserver registriert.`);
   const override = settings?.languageServers?.[languageId] || {};
+  if (!server) {
+    const customDef = customLanguagesFor(settings, options.root || "").find((item) => item.id.trim().toLowerCase() === languageId);
+    const customSpecCmd = customDef?.languageServer?.command || customDef?.lspCommand || "";
+    const customCommand = typeof override.command === "string" && override.command.trim()
+      ? override.command.trim()
+      : (typeof customSpecCmd === "string" ? customSpecCmd.trim() : "");
+    if (!customCommand) throw new Error(`Für ${languageId} ist kein Sprachserver registriert.`);
+    const specArgs = customDef?.languageServer?.args ?? customDef?.lspArgs;
+    const defaultArgs = Array.isArray(specArgs) ? specArgs.filter((arg) => typeof arg === "string") : [];
+    const args = Array.isArray(override.args) ? override.args.filter((arg) => typeof arg === "string") : defaultArgs;
+    const specEnabled = customDef?.languageServer?.enabled ?? customDef?.lspEnabled;
+    const enabled = override.enabled !== undefined ? override.enabled !== false : (specEnabled !== false);
+    const customServer = {
+      id: `custom-${languageId}`,
+      name: customDef?.name ? `${customDef.name} Language Server` : `${languageId} Language Server`,
+      languages: [{ id: languageId, name: customDef?.name || languageId }],
+      command: String(customSpecCmd).trim() || customCommand,
+      args: defaultArgs,
+      docsUrl: customDef?.languageServer?.docsUrl || "",
+      installHint: customDef?.languageServer?.installHint || "Konfiguriere einen Sprachserver-Befehl in den Spracheinstellungen.",
+      custom: true,
+    };
+    return {
+      server: customServer,
+      command: customCommand,
+      enabled,
+      args,
+      custom: true,
+    };
+  }
   const command = typeof override.command === "string" && override.command.trim() ? override.command.trim() : server.command;
   return {
     server, command,
@@ -105,6 +158,31 @@ function clientCapabilities() {
       documentSymbol: { hierarchicalDocumentSymbolSupport: true },
       publishDiagnostics: { relatedInformation: true, versionSupport: true },
       rename: { prepareSupport: true },
+      codeAction: {
+        dynamicRegistration: false,
+        codeActionLiteralSupport: {
+          codeActionKind: {
+            valueSet: ["", "quickfix", "refactor", "refactor.extract", "refactor.inline", "refactor.rewrite", "source", "source.organizeImports"],
+          },
+        },
+        resolveSupport: { properties: ["edit"] },
+      },
+      semanticTokens: {
+        dynamicRegistration: false,
+        requests: { full: true },
+        tokenTypes: [
+          "namespace", "type", "class", "enum", "interface", "struct", "typeParameter",
+          "parameter", "variable", "property", "enumMember", "event", "function", "method",
+          "macro", "keyword", "modifier", "comment", "string", "number", "regexp", "operator", "decorator",
+        ],
+        tokenModifiers: [
+          "declaration", "definition", "readonly", "static", "deprecated",
+          "abstract", "async", "modification", "documentation", "defaultLibrary",
+        ],
+        formats: ["relative"],
+        overlappingTokenSupport: false,
+        multilineTokenSupport: false,
+      },
     },
   };
 }
@@ -134,6 +212,9 @@ class PolyglotSession {
   report(status, reason = "") {
     this.status = status;
     this.reason = reason;
+    if (['error','stopped','missing','disabled'].includes(status)) for (const document of this.documents.values()) {
+      this.owner.send('polyglot:diagnostics',{root:this.root,uri:document.uri,languageId:document.languageId,diagnostics:[],analysisState:'unavailable',modelVersion:document.modelVersion});
+    }
     const languages = new Set([this.languageId, ...[...this.documents.values()].map((document) => document.languageId)]);
     for (const languageId of languages) {
       this.owner.send("polyglot:status", { root: this.root, languageId, serverId: this.configuration.server.id, ...this.result() });
@@ -194,20 +275,31 @@ class PolyglotSession {
     connection.onError(([error]) => this.owner.send("polyglot:log", { root: this.root, languageId: this.languageId, text: `${error?.message || error}\n` }));
     connection.onClose(() => rejectExit(new Error("Die Verbindung zum Sprachserver wurde geschlossen.")));
     connection.onNotification("textDocument/publishDiagnostics", (params) => {
+      if (generation !== this.generation || this.status === "stopped") return;
       let languageId = this.languageId;
       let document = this.documents.get(params?.uri);
       if (!document && typeof params?.uri === "string") {
         try { document = this.owner.documents.get(this.owner.documentKey(this.root, fileURLToPath(params.uri))); } catch { /* non-file diagnostics retain their URI */ }
       }
       if (document) languageId = document.languageId;
-      this.owner.send("polyglot:diagnostics", { ...params, ...(document ? { uri: document.uri } : {}), root: this.root, languageId });
+      if (document && (document.closed || (Number.isInteger(params.version) && params.version !== document.version))) return;
+      this.owner.send("polyglot:diagnostics", { ...params, diagnostics: (params.diagnostics || []).filter(item=>item?.range?.start && item?.range?.end && typeof item.message === 'string').map(item=>({...item,source:item.source || this.configuration.server.name})), ...(document ? { uri: document.uri, version: document.version, modelVersion: document.modelVersion, analysisState: "ready" } : {}), root: this.root, languageId });
     });
+    const environment = this.owner.environments?.resolve(this.root);
     const serverSettings = this.configuration.server.id === "python"
-      ? { python: { analysis: { autoSearchPaths: true, useLibraryCodeForTypes: true, typeCheckingMode: "standard" } } }
+      ? { python: { ...(environment?.tools.python ? {pythonPath:environment.tools.python} : {}), analysis: { autoSearchPaths: true, useLibraryCodeForTypes: true, typeCheckingMode: "standard" } } }
       : this.configuration.server.id === "kotlin"
         ? { kotlin: { scripts: { enabled: true, buildScriptsEnabled: true }, completion: { snippets: { enabled: true } }, diagnostics: { enabled: true } } }
-      : {};
+      : this.configuration.server.id === 'php' && environment?.versions.php ? {intelephense:{environment:{phpVersion:environment.versions.php}}} : {};
     const initializationOptions = { ...serverSettings };
+    if (this.configuration.server.id === "vue") {
+      const candidates = [
+        path.join(this.root, "node_modules", "typescript", "lib"),
+        this.owner.managedRoot ? path.join(this.owner.managedRoot, "node_modules", "typescript", "lib") : "",
+      ].filter(Boolean);
+      const tsdk = candidates.find((dir) => require("node:fs").existsSync(dir));
+      if (tsdk) initializationOptions.typescript = { tsdk };
+    }
     if (this.configuration.server.id === "php") {
       const storage = path.join(this.owner.managedRoot || path.join(os.tmpdir(), "kiwi-language-servers"), "storage", "php");
       const projectId = crypto.createHash("sha256").update(this.root).digest("hex").slice(0, 16);
@@ -333,6 +425,7 @@ class PolyglotLanguageService {
     this.terminateImpl = options.terminateImpl || terminateProcessTree;
     this.findExecutable = options.findExecutable || findExecutable;
     this.kotlinEnvironment = options.kotlinEnvironment || (async () => ({}));
+    this.environments = options.environments;
     this.initializeTimeoutMs = options.initializeTimeoutMs || 30_000;
     this.requestTimeoutMs = options.requestTimeoutMs || 15_000;
     this.shutdownTimeoutMs = options.shutdownTimeoutMs || 1_500;
@@ -340,7 +433,7 @@ class PolyglotLanguageService {
     this.documents = new Map();
   }
 
-  configuration(languageId) { return normaliseConfiguration(this.readSettings?.() || {}, languageId); }
+  configuration(languageId, root = "") { return normaliseConfiguration(this.readSettings?.() || {}, languageId, { root }); }
 
   sessionKey(root, configuration) {
     return JSON.stringify([root, configuration.server.id, configuration.command, configuration.args, configuration.enabled]);
@@ -357,7 +450,8 @@ class PolyglotLanguageService {
     return { root, file, key: this.documentKey(root, file), uri: pathToFileURL(file).toString() };
   }
 
-  async resolveLaunch(configuration, root = "") {
+  async resolveLaunch(configuration, root = "", execCache = null) {
+    const environment = root && this.environments ? this.environments.resolve(root) : null;
     const args = [...configuration.args];
     if (root && !configuration.custom && configuration.server.id === "clangd"
       && !args.some((arg) => arg === "--compile-commands-dir" || arg.startsWith("--compile-commands-dir="))) {
@@ -373,43 +467,91 @@ class PolyglotLanguageService {
           const script = path.resolve(packageRoot, bin);
           const relative = path.relative(packageRoot, script);
           if (relative && !path.isAbsolute(relative) && relative !== ".." && !relative.startsWith(`..${path.sep}`) && await isFile(script)) {
-            return { command: process.execPath, args: [script, ...args], env: { ELECTRON_RUN_AS_NODE: "1" } };
+            return { command: environment?.tools.node || process.execPath, args: [script, ...args], env: { ...(environment?.env || {}), ...(environment?.tools.node ? {} : { ELECTRON_RUN_AS_NODE: "1" }) } };
           }
         }
       } catch { /* not installed locally; PATH remains a valid source */ }
     }
-    const command = await this.findExecutable(configuration.command, {
-      env: this.env,
+    const lookupCommand = () => this.findExecutable(configuration.command, {
+      env: environment?.env || this.env,
       searchPaths: [...this.searchPaths, ...(this.managedRoot ? [path.join(this.managedRoot, "node_modules", ".bin")] : [])],
     });
-    return command ? { command, args, ...(configuration.server.id === "kotlin" && root ? { env: await this.kotlinEnvironment(root) } : {}) } : null;
+    let command;
+    if (execCache) {
+      let pending = execCache.get(configuration.command);
+      if (!pending) {
+        pending = lookupCommand();
+        execCache.set(configuration.command, pending);
+      }
+      command = await pending;
+    } else {
+      command = await lookupCommand();
+    }
+    return command ? { command, args, env: { ...(environment?.env || {}), ...(configuration.server.id === "kotlin" && root ? await this.kotlinEnvironment(root) : {}) } } : null;
   }
 
   async status(root) {
     const selectedRoot = root ? this.guard.assertWorkspace(root) : "";
-    const rows = [];
+    const settings = this.readSettings?.() || {};
+    const execCache = new Map();
+    const tasks = [];
+    const seenLanguageIds = new Set();
+
+    const buildRow = async ({ languageId, name, server, configuration, custom = false }) => {
+      const session = selectedRoot ? this.sessions.get(this.sessionKey(selectedRoot, configuration)) : null;
+      const launch = configuration.enabled ? await this.resolveLaunch(configuration, selectedRoot, execCache) : null;
+      const status = session?.status || (!configuration.enabled ? "disabled" : launch ? "installed" : "missing");
+      return {
+        languageId, name, serverId: server.id, serverName: server.name,
+        command: configuration.command, args: configuration.args, enabled: configuration.enabled,
+        available: Boolean(launch), status, reason: session?.reason || (!configuration.enabled ? "Deaktiviert" : launch ? "" : server.installHint),
+        docsUrl: server.docsUrl, installHint: server.installHint, npmPackage: server.npmPackage || "",
+        ...(custom ? { custom: true } : {}),
+        ...(selectedRoot ? { root: selectedRoot } : {}), capabilities: session?.capabilities || null,
+      };
+    };
+
     for (const server of SERVER_CATALOG) {
       for (const language of server.languages) {
-        const configuration = this.configuration(language.id);
-        const session = selectedRoot ? this.sessions.get(this.sessionKey(selectedRoot, configuration)) : null;
-        const launch = configuration.enabled ? await this.resolveLaunch(configuration) : null;
-        const status = session?.status || (!configuration.enabled ? "disabled" : launch ? "installed" : "missing");
-        rows.push({
-          languageId: language.id, name: language.name, serverId: server.id, serverName: server.name,
-          command: configuration.command, args: configuration.args, enabled: configuration.enabled,
-          available: Boolean(launch), status, reason: session?.reason || (!configuration.enabled ? "Deaktiviert" : launch ? "" : server.installHint),
-          docsUrl: server.docsUrl, installHint: server.installHint, npmPackage: server.npmPackage || "",
-          ...(selectedRoot ? { root: selectedRoot } : {}), capabilities: session?.capabilities || null,
-        });
+        seenLanguageIds.add(language.id);
+        const configuration = this.configuration(language.id, selectedRoot);
+        tasks.push(buildRow({ languageId: language.id, name: language.name, server, configuration }));
       }
     }
-    return rows;
+    const customList = customLanguagesFor(settings, selectedRoot);
+    for (const customDef of customList) {
+      const languageId = customDef.id.trim().toLowerCase();
+      if (!languageId || seenLanguageIds.has(languageId)) continue;
+      seenLanguageIds.add(languageId);
+      const override = settings.languageServers?.[languageId] || {};
+      const customSpecCmd = customDef.languageServer?.command || customDef.lspCommand || "";
+      const hasCommand = Boolean((typeof override.command === "string" && override.command.trim()) || (typeof customSpecCmd === "string" && customSpecCmd.trim()));
+      if (!hasCommand) {
+        tasks.push(Promise.resolve({
+          languageId, name: customDef.name || languageId, serverId: `custom-${languageId}`, serverName: `${customDef.name || languageId} (Lokal)`,
+          command: "", args: [], enabled: false, available: false, status: "disabled",
+          reason: "Kein Sprachserver-Befehl konfiguriert (lokale Syntaxprüfung aktiv).",
+          docsUrl: "", installHint: "LSP-Befehl bei Bedarf in den Spracheinstellungen angeben.", npmPackage: "", custom: true,
+          ...(selectedRoot ? { root: selectedRoot } : {}), capabilities: null,
+        }));
+        continue;
+      }
+      const configuration = this.configuration(languageId, selectedRoot);
+      tasks.push(buildRow({ languageId, name: customDef.name || languageId, server: configuration.server, configuration, custom: true }));
+    }
+    for (const [languageId, override] of Object.entries(settings.languageServers || {})) {
+      if (seenLanguageIds.has(languageId) || !override || typeof override.command !== "string" || !override.command.trim()) continue;
+      seenLanguageIds.add(languageId);
+      const configuration = this.configuration(languageId, selectedRoot);
+      tasks.push(buildRow({ languageId, name: languageId, server: configuration.server, configuration, custom: true }));
+    }
+    return Promise.all(tasks);
   }
 
   async open(payload) {
     const { root, file, key, uri } = this.validate(payload);
     const languageId = String(payload.languageId || "");
-    const configuration = this.configuration(languageId);
+    const configuration = this.configuration(languageId, root);
     const sessionKey = this.sessionKey(root, configuration);
     let session = this.sessions.get(sessionKey);
     if (!session) {
@@ -427,9 +569,11 @@ class PolyglotLanguageService {
       document.text = String(payload.text || "");
       document.version += 1;
     }
+    document.modelVersion = payload.modelVersion;
     const result = await session.start();
     if (document.closed || this.documents.get(key) !== document) return { available: false, status: "closed", reason: "Die Datei wurde geschlossen." };
     if (result.available) await session.synchronize(document);
+    this.send('polyglot:status',{root,languageId,serverId:configuration.server.id,...result});
     return result;
   }
 
@@ -439,6 +583,8 @@ class PolyglotLanguageService {
     if (!document) return false;
     const text = String(payload.text || "");
     if (document.text !== text) { document.text = text; document.version += 1; }
+    document.modelVersion = payload.modelVersion;
+    this.send("polyglot:diagnostics", {root:document.root,uri:document.uri,languageId:document.languageId,diagnostics:[],version:document.version,modelVersion:document.modelVersion,analysisState:"checking"});
     if (document.session.status === "ready") await document.session.synchronize(document);
     return true;
   }
@@ -483,7 +629,7 @@ class PolyglotLanguageService {
     const { root, key, uri } = this.validate(payload);
     const document = this.documents.get(key);
     if (!document || document.closed) return null;
-    const configuration = this.configuration(payload.languageId || document.languageId);
+    const configuration = this.configuration(payload.languageId || document.languageId, root);
     if (this.sessionKey(root, configuration) !== this.sessionKey(root, document.session.configuration)) return null;
     const session = document.session;
     const result = await session.start();

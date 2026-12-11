@@ -4,6 +4,42 @@ export type JavaGutterAction =
   | { kind: "test"; targetId: string }
   | { kind: "breakpoint"; line: number };
 
+const DEBUGGABLE_GUTTER_LANGUAGES = new Set([
+  "java",
+  "python",
+  "javascript",
+  "typescript",
+  "javascriptreact",
+  "typescriptreact",
+  "go",
+  "rust",
+  "c",
+  "cpp",
+  "zig",
+  "csharp",
+  "kotlin",
+]);
+
+export function isDebuggableLanguage(languageId: string | undefined): boolean {
+  return Boolean(languageId && DEBUGGABLE_GUTTER_LANGUAGES.has(languageId));
+}
+
+/**
+ * Resolves gutter clicks across Java and supported polyglot languages: test run
+ * glyphs win on matching lines, otherwise toggles a line breakpoint.
+ */
+export function resolveEditorGutterAction(
+  languageId: string | undefined,
+  line: number | undefined,
+  testTargets: ReadonlyArray<{ id: string; line: number }>,
+): JavaGutterAction | null {
+  if (typeof line !== "number" || !Number.isInteger(line) || line < 1) return null;
+  const testTarget = testTargets.find((candidate) => candidate.line === line);
+  if (testTarget) return { kind: "test", targetId: testTarget.id };
+  if (!isDebuggableLanguage(languageId)) return null;
+  return { kind: "breakpoint", line };
+}
+
 /**
  * Gives JUnit gutter icons precedence over ordinary line breakpoints.
  * Everywhere else in a Java model, the glyph margin toggles a breakpoint.
@@ -14,10 +50,7 @@ export function resolveJavaGutterAction(
   testTargets: ReadonlyArray<{ id: string; line: number }>,
 ): JavaGutterAction | null {
   if (languageId !== "java" || typeof line !== "number" || !Number.isInteger(line) || line < 1) return null;
-  const testTarget = testTargets.find((candidate) => candidate.line === line);
-  return testTarget
-    ? { kind: "test", targetId: testTarget.id }
-    : { kind: "breakpoint", line };
+  return resolveEditorGutterAction(languageId, line, testTargets);
 }
 
 /**

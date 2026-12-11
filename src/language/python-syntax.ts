@@ -73,7 +73,7 @@ export function findPythonSyntaxProblems(source: string): PythonSyntaxProblem[] 
   let openedAtColumn = 1;
   let isFString = false;
   let fstringBraceDepth = 0;
-  let fstringBraceStart = { line: 1, column: 1 };
+  const fstringExprStack: Array<{ line: number; column: number; hasExpr: boolean; inFormatOrConv: boolean; nestedDepth: number }> = [];
 
   const advance = (ch: string) => {
     if (ch === "\n") {
@@ -100,25 +100,50 @@ export function findPythonSyntaxProblems(source: string): PythonSyntaxProblem[] 
     if (state === "single-quote" || state === "double-quote") {
       const quoteChar = state === "single-quote" ? "'" : '"';
 
-      if (isFString && ch === "{") {
-        if (next === "{") {
-          // Escaped {{ in f-string
-          advance(ch);
-          advance(next);
-          index += 1;
-          continue;
+      if (isFString) {
+        const topExpr = fstringExprStack[fstringExprStack.length - 1];
+        if (!topExpr) {
+          if (ch === "{") {
+            if (next === "{") {
+              advance(ch);
+              advance(next);
+              index += 1;
+              continue;
+            }
+            fstringExprStack.push({ line, column, hasExpr: false, inFormatOrConv: false, nestedDepth: 0 });
+            fstringBraceDepth = 1;
+            advance(ch);
+            continue;
+          }
+        } else {
+          if (ch === "{") {
+            topExpr.nestedDepth += 1;
+            topExpr.hasExpr = true;
+          } else if (ch === "}") {
+            if (topExpr.nestedDepth > 0) {
+              topExpr.nestedDepth -= 1;
+            } else {
+              fstringExprStack.pop();
+              fstringBraceDepth = fstringExprStack.length;
+              if (!topExpr.hasExpr) {
+                problems.push({
+                  line: topExpr.line,
+                  column: topExpr.column,
+                  length: 2,
+                  kind: "fstring-empty-expression",
+                  message: "Leerer Ausdruck „{}“ im F-String ist nicht zulässig (SyntaxError: f-string: empty expression not allowed).",
+                  severity: "error",
+                });
+              }
+            }
+          } else if (topExpr.nestedDepth === 0 && !topExpr.inFormatOrConv) {
+            if (ch === ":" || ch === "!") {
+              topExpr.inFormatOrConv = true;
+            } else if (!/\s/.test(ch)) {
+              topExpr.hasExpr = true;
+            }
+          }
         }
-        fstringBraceDepth += 1;
-        fstringBraceStart = { line, column };
-      } else if (isFString && ch === "}" && fstringBraceDepth > 0) {
-        if (next === "}") {
-          // Escaped }} in f-string
-          advance(ch);
-          advance(next);
-          index += 1;
-          continue;
-        }
-        fstringBraceDepth -= 1;
       }
 
       if (ch === "\\") {
@@ -138,13 +163,16 @@ export function findPythonSyntaxProblems(source: string): PythonSyntaxProblem[] 
           length: Math.max(1, column - openedAtColumn),
           kind: isFString ? "unterminated-fstring" : "unterminated-string",
           message: isFString
-            ? "F-String wird vor dem Zeilenende nicht geschlossen."
+            ? (fstringBraceDepth > 0
+              ? "F-String-Ausdruck „{“ oder Zeichenkette wird vor dem Zeilenende nicht geschlossen."
+              : "F-String wird vor dem Zeilenende nicht geschlossen.")
             : "Zeichenkette wird vor dem Zeilenende nicht geschlossen.",
           severity: "error",
         });
         state = "code";
         isFString = false;
         fstringBraceDepth = 0;
+        fstringExprStack.length = 0;
         advance(ch);
         continue;
       }
@@ -160,23 +188,50 @@ export function findPythonSyntaxProblems(source: string): PythonSyntaxProblem[] 
     if (state === "triple-single" || state === "triple-double") {
       const quoteChar = state === "triple-single" ? "'" : '"';
 
-      if (isFString && ch === "{") {
-        if (next === "{") {
-          advance(ch);
-          advance(next);
-          index += 1;
-          continue;
+      if (isFString) {
+        const topExpr = fstringExprStack[fstringExprStack.length - 1];
+        if (!topExpr) {
+          if (ch === "{") {
+            if (next === "{") {
+              advance(ch);
+              advance(next);
+              index += 1;
+              continue;
+            }
+            fstringExprStack.push({ line, column, hasExpr: false, inFormatOrConv: false, nestedDepth: 0 });
+            fstringBraceDepth = 1;
+            advance(ch);
+            continue;
+          }
+        } else {
+          if (ch === "{") {
+            topExpr.nestedDepth += 1;
+            topExpr.hasExpr = true;
+          } else if (ch === "}") {
+            if (topExpr.nestedDepth > 0) {
+              topExpr.nestedDepth -= 1;
+            } else {
+              fstringExprStack.pop();
+              fstringBraceDepth = fstringExprStack.length;
+              if (!topExpr.hasExpr) {
+                problems.push({
+                  line: topExpr.line,
+                  column: topExpr.column,
+                  length: 2,
+                  kind: "fstring-empty-expression",
+                  message: "Leerer Ausdruck „{}“ im F-String ist nicht zulässig (SyntaxError: f-string: empty expression not allowed).",
+                  severity: "error",
+                });
+              }
+            }
+          } else if (topExpr.nestedDepth === 0 && !topExpr.inFormatOrConv) {
+            if (ch === ":" || ch === "!") {
+              topExpr.inFormatOrConv = true;
+            } else if (!/\s/.test(ch)) {
+              topExpr.hasExpr = true;
+            }
+          }
         }
-        fstringBraceDepth += 1;
-        fstringBraceStart = { line, column };
-      } else if (isFString && ch === "}" && fstringBraceDepth > 0) {
-        if (next === "}") {
-          advance(ch);
-          advance(next);
-          index += 1;
-          continue;
-        }
-        fstringBraceDepth -= 1;
       }
 
       if (ch === "\\" && next !== undefined) {
@@ -388,8 +443,9 @@ export function findPythonSyntaxProblems(source: string): PythonSyntaxProblem[] 
   // 2. Second pass: Line-by-line Indentation, Compound Statements, and Scope Checks
   // We strip string literals and comments on each line to analyze indentation and keywords cleanly.
   const indentStack: number[] = [0];
-  let expectIndentAfter: { line: number; keyword: string } | null = null;
-  const blockStack: Array<{ type: "def" | "loop" | "class" | "other"; indent: number }> = [];
+  let expectIndentAfter: { line: number; keyword: string; ownerIndent: number } | null = null;
+  const blockStack: Array<{ type: "def" | "loop" | "class" | "other"; indent: number; ownerIndent: number; keyword: string; isAsync?: boolean }> = [];
+  const lastClosedKeywordAtIndent = new Map<number, string>();
 
   for (const statement of pythonLogicalLines(text)) {
     const { line: lineNum, code: cleanCode, rawLine, indent: leadingWhitespace } = statement;
@@ -462,6 +518,7 @@ export function findPythonSyntaxProblems(source: string): PythonSyntaxProblem[] 
           message: `Einrückung nach „${expectIndentAfter.keyword}“ in Zeile ${expectIndentAfter.line} erwartet (IndentationError: expected an indented block).`,
           severity: "error",
         });
+        lastClosedKeywordAtIndent.set(expectIndentAfter.ownerIndent, expectIndentAfter.keyword);
       } else {
         indentStack.push(currentIndent);
         // Track the block in blockStack
@@ -470,7 +527,7 @@ export function findPythonSyntaxProblems(source: string): PythonSyntaxProblem[] 
         if (kw === "def" || kw.startsWith("async def")) blockType = "def";
         else if (kw === "for" || kw === "while" || kw.startsWith("async for")) blockType = "loop";
         else if (kw === "class") blockType = "class";
-        blockStack.push({ type: blockType, indent: currentIndent });
+        blockStack.push({ type: blockType, indent: currentIndent, ownerIndent: expectIndentAfter.ownerIndent, keyword: kw, isAsync: kw.startsWith("async") });
       }
       expectIndentAfter = null;
     } else {
@@ -497,9 +554,13 @@ export function findPythonSyntaxProblems(source: string): PythonSyntaxProblem[] 
           });
         } else {
           indentStack.length = matchIdx + 1;
+          for (const key of [...lastClosedKeywordAtIndent.keys()]) {
+            if (key > currentIndent) lastClosedKeywordAtIndent.delete(key);
+          }
           // Pop block stack entries that were at or deeper than the old indentation
           while (blockStack.length > 0 && blockStack[blockStack.length - 1].indent > currentIndent) {
-            blockStack.pop();
+            const popped = blockStack.pop()!;
+            lastClosedKeywordAtIndent.set(popped.ownerIndent, popped.keyword);
           }
         }
       }
@@ -519,6 +580,24 @@ export function findPythonSyntaxProblems(source: string): PythonSyntaxProblem[] 
           message: `„${kw}“ außerhalb einer Funktion ist unzulässig (SyntaxError: '${kw}' outside function).`,
           severity: "error",
         });
+      }
+    }
+
+    // Scope checking: `await` outside async function
+    if (/(?:^|[\s=(,\[{:+*/-])await\s+[A-Za-z_(\[{'"0-9]/.test(trimmed) && !/^(?:def|async\s+def|class)\b/.test(trimmed)) {
+      const isInsideAsyncDef = blockStack.some((b) => b.type === "def" && b.isAsync);
+      if (!isInsideAsyncDef) {
+        const col = rawLine.indexOf("await");
+        if (col >= 0) {
+          problems.push({
+            line: lineNum,
+            column: col + 1,
+            length: 5,
+            kind: "scope-error",
+            message: "„await“ außerhalb einer „async def“-Funktion ist unzulässig (SyntaxError: 'await' outside async function).",
+            severity: "error",
+          });
+        }
       }
     }
 
@@ -545,12 +624,92 @@ export function findPythonSyntaxProblems(source: string): PythonSyntaxProblem[] 
       const keyword = extractCompoundKeyword(trimmed);
       const colon = pythonHeaderColon(trimmed);
       const softName = /^(?:match|case)\b\s*(?:=|:)/.test(trimmed);
-      if (softName || ((keyword === "match" || keyword === "case") && colon < 0)) continue;
+      if (softName || ((keyword === "match" || keyword === "case") && colon < 0)) {
+        lastClosedKeywordAtIndent.set(currentIndent, "other");
+        continue;
+      }
+
+      // Check dangling elif / else / except / finally
+      const prevKeyword = lastClosedKeywordAtIndent.get(currentIndent);
+      if (keyword === "elif" && prevKeyword !== "if" && prevKeyword !== "elif") {
+        const col = rawLine.indexOf("elif");
+        problems.push({
+          line: lineNum,
+          column: Math.max(1, col + 1),
+          length: 4,
+          kind: "invalid-syntax",
+          message: "„elif“ ohne passendes vorheriges „if“ auf derselben Einrückungsebene.",
+          severity: "error",
+        });
+      } else if (keyword === "else" && !["if", "elif", "for", "async for", "while", "try", "except"].includes(prevKeyword || "")) {
+        const col = rawLine.indexOf("else");
+        problems.push({
+          line: lineNum,
+          column: Math.max(1, col + 1),
+          length: 4,
+          kind: "invalid-syntax",
+          message: "„else“ ohne passendes „if“, „for“, „while“ oder „try“ auf derselben Einrückungsebene.",
+          severity: "error",
+        });
+      } else if (keyword === "except" && !["try", "except"].includes(prevKeyword || "")) {
+        const col = rawLine.indexOf("except");
+        problems.push({
+          line: lineNum,
+          column: Math.max(1, col + 1),
+          length: 6,
+          kind: "invalid-syntax",
+          message: "„except“ ohne passendes „try“ auf derselben Einrückungsebene.",
+          severity: "error",
+        });
+      } else if (keyword === "finally" && !["try", "except", "else"].includes(prevKeyword || "")) {
+        const col = rawLine.indexOf("finally");
+        problems.push({
+          line: lineNum,
+          column: Math.max(1, col + 1),
+          length: 7,
+          kind: "invalid-syntax",
+          message: "„finally“ ohne passendes „try“ auf derselben Einrückungsebene.",
+          severity: "error",
+        });
+      }
+
       if (colon >= 0) {
-        if (!trimmed.slice(colon + 1).trim()) expectIndentAfter = { line: lineNum, keyword };
+        if ((keyword === "if" || keyword === "elif" || keyword === "while") && colon > keyword.length) {
+          const cond = trimmed.slice(keyword.length, colon);
+          let condDepth = 0;
+          for (let ci = 0; ci < cond.length; ci += 1) {
+            const c = cond[ci];
+            if ("([{".includes(c)) condDepth += 1;
+            else if (")]}".includes(c)) condDepth = Math.max(0, condDepth - 1);
+            else if (condDepth === 0 && c === "=") {
+              const prevC = cond[ci - 1] || "";
+              const nextC = cond[ci + 1] || "";
+              if (nextC !== "=" && !":=!<>+-*/%&|^@".includes(prevC)) {
+                const rawOffset = rawLine.indexOf("=");
+                problems.push({
+                  line: lineNum,
+                  column: rawOffset >= 0 ? rawOffset + 1 : 1,
+                  length: 1,
+                  kind: "invalid-syntax",
+                  message: "Zuweisung „=“ in Bedingung ist unzulässig; meintest du „==“ oder „:=“?",
+                  severity: "error",
+                });
+                break;
+              }
+            }
+          }
+        }
+        if (!trimmed.slice(colon + 1).trim()) {
+          expectIndentAfter = { line: lineNum, keyword, ownerIndent: currentIndent };
+        } else {
+          lastClosedKeywordAtIndent.set(currentIndent, keyword);
+        }
       } else {
+        lastClosedKeywordAtIndent.set(currentIndent, keyword);
         problems.push({ line: lineNum, column: Math.max(1, rawLine.length), length: 1, kind: "missing-colon", message: `Doppelpunkt „:“ am Ende von „${keyword}“-Anweisung erwartet.`, severity: "error" });
       }
+    } else {
+      lastClosedKeywordAtIndent.set(currentIndent, "other");
     }
   }
 

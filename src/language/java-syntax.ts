@@ -17,16 +17,29 @@ export type SyntaxProblemKind =
   | "mismatched-bracket"
   | "unterminated-string"
   | "unterminated-char"
-  | "unterminated-comment";
+  | "invalid-char-literal"
+  | "unterminated-comment"
+  | "invalid-syntax"
+  | "duplicate-key"
+  | "polyglot-syntax"
+  | "unclosed-tag"
+  | "mismatched-tag"
+  | "unexpected-tag"
+  | "unclosed-block"
+  | "unexpected-block";
 
 export interface SyntaxProblem {
   line: number;
   column: number;
+  /** End line/column when a span crosses lines or is known directly. */
+  endLine?: number;
+  endColumn?: number;
   /** How many characters the problem covers, so it can be selected exactly. */
   length: number;
   kind: SyntaxProblemKind | string;
   message: string;
   severity?: "error" | "warning";
+  code?: string;
 }
 
 const openers: Record<string, string> = { "{": "}", "(": ")", "[": "]" };
@@ -54,6 +67,7 @@ export function findJavaSyntaxProblems(source: string): SyntaxProblem[] {
   let state: "code" | "line-comment" | "block-comment" | "string" | "text-block" | "char" = "code";
   let openedAtLine = 1;
   let openedAtColumn = 1;
+  let charUnitCount = 0;
 
   const advance = (character: string) => {
     if (character === "\n") {
@@ -88,6 +102,29 @@ export function findJavaSyntaxProblems(source: string): SyntaxProblem[] {
 
     if (state === "string" || state === "char") {
       if (character === "\\") {
+        if (state === "char") {
+          charUnitCount += 1;
+          if (next === "u") {
+            let hexDigits = 0;
+            while (hexDigits < 4 && /[0-9a-fA-F]/.test(text[index + 2 + hexDigits] || "")) {
+              hexDigits += 1;
+            }
+            if (hexDigits === 4) {
+              for (let k = 0; k < 6; k += 1) advance(text[index + k]);
+              index += 5;
+              continue;
+            }
+          } else if (next !== undefined && /[0-7]/.test(next)) {
+            let octalDigits = 1;
+            const maxDigits = next <= "3" ? 3 : 2;
+            while (octalDigits < maxDigits && /[0-7]/.test(text[index + 1 + octalDigits] || "")) {
+              octalDigits += 1;
+            }
+            for (let k = 0; k < 1 + octalDigits; k += 1) advance(text[index + k]);
+            index += octalDigits;
+            continue;
+          }
+        }
         advance(character);
         if (next !== undefined) {
           advance(next);
@@ -111,7 +148,32 @@ export function findJavaSyntaxProblems(source: string): SyntaxProblem[] {
         advance(character);
         continue;
       }
-      if ((state === "string" && character === '"') || (state === "char" && character === "'")) state = "code";
+      if (state === "string" && character === '"') {
+        state = "code";
+      } else if (state === "char") {
+        if (character === "'") {
+          if (charUnitCount === 0) {
+            problems.push({
+              line: openedAtLine,
+              column: openedAtColumn,
+              length: Math.max(2, column - openedAtColumn + 1),
+              kind: "invalid-char-literal",
+              message: "Leeres Zeichenliteral „''“ ist in Java ungültig.",
+            });
+          } else if (charUnitCount > 1) {
+            problems.push({
+              line: openedAtLine,
+              column: openedAtColumn,
+              length: Math.max(3, column - openedAtColumn + 1),
+              kind: "invalid-char-literal",
+              message: "Zeichenliteral darf genau ein Zeichen enthalten (für Texte „\"...\"“ verwenden).",
+            });
+          }
+          state = "code";
+        } else {
+          charUnitCount += 1;
+        }
+      }
       advance(character);
       continue;
     }
@@ -160,7 +222,23 @@ export function findJavaSyntaxProblems(source: string): SyntaxProblem[] {
       state = character === '"' ? "string" : "char";
       openedAtLine = line;
       openedAtColumn = column;
+      charUnitCount = 0;
       advance(character);
+      continue;
+    }
+    if ((character === "=" || character === "!") && next === "=" && text[index + 2] === "=") {
+      const op = `${character}==`;
+      problems.push({
+        line,
+        column,
+        length: 3,
+        kind: "invalid-syntax",
+        message: `In Java gibt es keinen Operator „${op}“; verwende „${character}=“ oder „.equals()“.`,
+      });
+      advance(character);
+      advance(next);
+      advance(text[index + 2]);
+      index += 2;
       continue;
     }
     if (openers[character]) {

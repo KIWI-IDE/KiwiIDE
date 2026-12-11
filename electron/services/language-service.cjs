@@ -391,7 +391,7 @@ class LanguageSession {
       "-data", data,
     ];
     this.send("language:status", { status: "starting" });
-    this.process = spawn(jdk.java, args, { cwd: root, windowsHide: true, stdio: ["pipe", "pipe", "pipe"] });
+    this.process = spawn(jdk.java, args, { cwd: root, env: { ...(this.environments?.resolve(root).env || process.env), JAVA_HOME:jdk.path }, windowsHide: true, stdio: ["pipe", "pipe", "pipe"] });
     // A JDT LS that dies during startup leaves every request on the connection
     // pending forever, which used to freeze the whole language start with no
     // way out. Losing the process is turned into a rejection instead, so the

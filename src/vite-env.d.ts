@@ -8,3 +8,6 @@
  * old release long after the app had moved on.
  */
 declare const __APP_VERSION__: string;
+
+declare module "monaco-editor/esm/vs/editor/edcore.main";
+declare module "monaco-editor/esm/vs/basic-languages/*.contribution.js";

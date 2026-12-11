@@ -2,15 +2,24 @@ import { findJavaSyntaxProblems, type SyntaxProblem } from "./java-syntax";
 import { findPythonSyntaxProblems } from "./python-syntax";
 import { findJsonSyntaxProblems } from "./json-syntax";
 import { findJavaScriptSyntaxProblems } from "./javascript-syntax";
+import { findPolyglotSyntaxProblems, type CustomSyntaxSpec } from "./polyglot-syntax";
+import { sourceLanguage } from "./language-catalog";
 
-export { findJavaSyntaxProblems, findPythonSyntaxProblems, findJsonSyntaxProblems, findJavaScriptSyntaxProblems };
-export type { SyntaxProblem };
+export {
+  findJavaSyntaxProblems,
+  findPythonSyntaxProblems,
+  findJsonSyntaxProblems,
+  findJavaScriptSyntaxProblems,
+  findPolyglotSyntaxProblems,
+};
+export type { SyntaxProblem, CustomSyntaxSpec };
 
 /**
  * Dispatches instant in-editor syntax and error analysis based on the file language.
  */
 export function findCodeSyntaxProblems(language: string, source: string): SyntaxProblem[] {
   const lang = String(language || "").toLowerCase();
+  if (!lang || lang === "plaintext" || lang === "markdown" || lang === "kiwi-http") return [];
 
   if (lang === "python" || lang === "py") {
     return findPythonSyntaxProblems(source) as SyntaxProblem[];
@@ -42,5 +51,15 @@ export function findCodeSyntaxProblems(language: string, source: string): Syntax
     return findJavaScriptSyntaxProblems(source, lang);
   }
 
-  return [];
+  const registered = sourceLanguage(lang);
+  const customSpec: CustomSyntaxSpec | undefined = registered?.custom || registered?.syntaxProfile
+    ? {
+        profile: registered.syntaxProfile,
+        lineComment: registered.lineComment,
+        blockComment: registered.blockComment,
+        nestedBlockComments: registered.nestedBlockComments,
+      }
+    : undefined;
+
+  return findPolyglotSyntaxProblems(lang, source, customSpec);
 }

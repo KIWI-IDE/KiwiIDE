@@ -35,6 +35,17 @@ const PROJECT_LANGUAGES = {
   assembly: { name: "Assembly", extension: ".asm", main: "main.asm" },
   autohotkey: { name: "AutoHotkey", extension: ".ahk", main: "main.ahk" },
   odin: { name: "Odin", extension: ".odin", main: "main.odin" },
+  haskell: { name: "Haskell", extension: ".hs", main: "app/Main.hs" },
+  ocaml: { name: "OCaml", extension: ".ml", main: "bin/main.ml" },
+  fsharp: { name: "F#", extension: ".fs", main: "Program.fs" },
+  clojure: { name: "Clojure", extension: ".clj", main: "src/app/core.clj" },
+  erlang: { name: "Erlang", extension: ".erl", main: "src/main.erl" },
+  nim: { name: "Nim", extension: ".nim", main: "src/main.nim" },
+  julia: { name: "Julia", extension: ".jl", main: "src/main.jl" },
+  v: { name: "V", extension: ".v", main: "main.v" },
+  gleam: { name: "Gleam", extension: ".gleam", main: "src/app.gleam" },
+  solidity: { name: "Solidity", extension: ".sol", main: "contracts/Main.sol" },
+  nix: { name: "Nix", extension: ".nix", main: "default.nix" },
 };
 
 const EXTENSIONS = {
@@ -61,14 +72,97 @@ const EXTENSIONS = {
   ".asm": "assembly", ".s": "assembly",
   ".ahk": "autohotkey",
   ".odin": "odin",
+  ".hs": "haskell", ".lhs": "haskell",
+  ".ml": "ocaml", ".mli": "ocaml",
+  ".fs": "fsharp", ".fsx": "fsharp", ".fsi": "fsharp",
+  ".clj": "clojure", ".cljs": "clojure", ".cljc": "clojure", ".edn": "clojure",
+  ".erl": "erlang", ".hrl": "erlang",
+  ".nim": "nim", ".nims": "nim",
+  ".jl": "julia",
+  ".v": "v",
+  ".gleam": "gleam",
+  ".sol": "solidity",
+  ".nix": "nix",
 };
 const IGNORE = new Set([".git", ".kiwi", ".idea", "node_modules", "vendor", "target", "build", "out", "bin", "obj", ".gradle", ".venv", "venv", "__pycache__"]);
 
-function languageForFile(file) {
+function readCustomLanguages(root = "", settings = null) {
+  const fromSettings = Array.isArray(settings?.customLanguages) ? settings.customLanguages : [];
+  let fromWorkspace = [];
+  if (root) {
+    try {
+      const raw = fs.readFileSync(path.join(root, ".kiwi", "languages.json"), "utf8");
+      const parsed = JSON.parse(raw);
+      fromWorkspace = Array.isArray(parsed) ? parsed : Array.isArray(parsed?.languages) ? parsed.languages : [];
+    } catch {}
+  }
+  const byId = new Map();
+  for (const item of [...fromSettings, ...fromWorkspace]) {
+    if (!item || typeof item.id !== "string" || !item.id.trim()) continue;
+    byId.set(item.id.trim().toLowerCase(), {
+      ...item,
+      id: item.id.trim().toLowerCase(),
+      name: String(item.name || item.id).trim() || item.id.trim().toLowerCase(),
+      extensions: Array.isArray(item.extensions) ? item.extensions.map((ext) => String(ext || "").trim().replace(/^\./, "").toLowerCase()).filter(Boolean) : [],
+      filenames: Array.isArray(item.filenames) ? item.filenames.map((name) => String(name || "").trim().toLowerCase()).filter(Boolean) : [],
+    });
+  }
+  return [...byId.values()];
+}
+
+function matchCustomLanguageForFile(file, customLanguages = []) {
+  if (!file || !customLanguages.length) return null;
+  const base = path.basename(String(file)).toLowerCase();
+  const ext = path.extname(base).replace(/^\./, "").toLowerCase();
+  for (const lang of customLanguages) {
+    if (lang.filenames?.includes(base)) return lang;
+    if (ext && lang.extensions?.includes(ext)) return lang;
+  }
+  return null;
+}
+
+function splitCommandArgs(template, replacements = {}) {
+  const tokens = [];
+  let current = "";
+  let quote = "";
+  let inToken = false;
+  for (let i = 0; i < String(template || "").length; i += 1) {
+    const ch = template[i];
+    if (quote) {
+      if (ch === quote) quote = "";
+      else current += ch;
+      inToken = true;
+    } else if (ch === '"' || ch === "'") {
+      quote = ch;
+      inToken = true;
+    } else if (/\s/.test(ch)) {
+      if (inToken) {
+        tokens.push(current);
+        current = "";
+        inToken = false;
+      }
+    } else {
+      current += ch;
+      inToken = true;
+    }
+  }
+  if (inToken) tokens.push(current);
+  return tokens.map((token) =>
+    token
+      .replace(/\{file\}/g, replacements.file || "")
+      .replace(/\{dir\}/g, replacements.dir || "")
+      .replace(/\{root\}/g, replacements.root || "")
+      .replace(/\{name\}/g, replacements.name || ""),
+  );
+}
+
+function languageForFile(file, customLanguages = []) {
+  const custom = matchCustomLanguageForFile(file, customLanguages);
+  if (custom) return custom.id;
   return EXTENSIONS[path.extname(String(file || "")).toLowerCase()] || "";
 }
 
-function sourceFiles(root, maxDepth = 5) {
+function sourceFiles(root, maxDepth = 5, customLanguages = []) {
   const result = [];
   function visit(directory, depth) {
     if (depth > maxDepth || result.length >= 3000) return;
@@ -79,7 +173,7 @@ function sourceFiles(root, maxDepth = 5) {
       if (entry.isSymbolicLink()) continue;
       const file = path.join(directory, entry.name);
       if (entry.isDirectory() && !IGNORE.has(entry.name)) visit(file, depth + 1);
-      else if (entry.isFile() && (languageForFile(file) || /\.java$/i.test(file))) result.push(file);
+      else if (entry.isFile() && (languageForFile(file, customLanguages) || /\.java$/i.test(file))) result.push(file);
     }
   }
   visit(root, 0);
@@ -87,17 +181,20 @@ function sourceFiles(root, maxDepth = 5) {
 }
 
 /** Detect the main project language without probing or requiring a Java SDK. */
-function detectPolyglotProject(root, file = "") {
+function detectPolyglotProject(root, file = "", customLanguages = []) {
   const has = (name) => fs.existsSync(path.join(root, name));
-  let language = languageForFile(file);
+  let language = languageForFile(file, customLanguages);
   let buildFile = null;
   if (!language) {
     try {
       const saved = JSON.parse(fs.readFileSync(path.join(root, ".kiwi", "language.json"), "utf8"));
-      if (Object.hasOwn(PROJECT_LANGUAGES, saved.language)) language = saved.language;
+      if (Object.hasOwn(PROJECT_LANGUAGES, saved.language) || customLanguages.some((c) => c.id === saved.language)) language = saved.language;
     } catch { /* An imported project has no Kiwi metadata. */ }
   }
   const manifests = [
+    ["foundry.toml", "solidity"],
+    ["hardhat.config.ts", "solidity"],
+    ["hardhat.config.js", "solidity"],
     ["tsconfig.json", "typescript"],
     ["package.json", "javascript"],
     ["pubspec.yaml", "dart"],
@@ -110,6 +207,14 @@ function detectPolyglotProject(root, file = "") {
     ["project.godot", "gdscript"],
     ["main.tf", "terraform"],
     ["ols.json", "odin"],
+    ["stack.yaml", "haskell"], ["cabal.project", "haskell"],
+    ["dune-project", "ocaml"],
+    ["deps.edn", "clojure"], ["project.clj", "clojure"],
+    ["rebar.config", "erlang"],
+    ["Project.toml", "julia"],
+    ["v.mod", "v"],
+    ["gleam.toml", "gleam"],
+    ["flake.nix", "nix"],
     ["Cargo.toml", "rust"], ["go.mod", "go"], ["go.work", "go"],
     ["composer.json", "php"], ["pyproject.toml", "python"], ["requirements.txt", "python"],
     ["Pipfile", "python"], ["setup.py", "python"],
@@ -122,7 +227,13 @@ function detectPolyglotProject(root, file = "") {
   let topFiles = [];
   try { topFiles = fs.readdirSync(root); } catch { return null; }
   const csproj = topFiles.find((name) => /\.csproj$/i.test(name));
+  const fsproj = topFiles.find((name) => /\.fsproj$/i.test(name));
+  const cabal = topFiles.find((name) => /\.cabal$/i.test(name));
+  const nimble = topFiles.find((name) => /\.nimble$/i.test(name));
+  if (!language && fsproj) { language = "fsharp"; buildFile = fsproj; }
   if (!language && csproj) { language = "csharp"; buildFile = csproj; }
+  if (!language && cabal) { language = "haskell"; buildFile = cabal; }
+  if (!language && nimble) { language = "nim"; buildFile = nimble; }
   // An ordinary Gradle or Maven project remains on the existing Java path.
   // Kotlin-only roots are recognised by their source directory or plugin.
   if (!language && (has("src/main/kotlin") || has("build.gradle.kts") || has("build.gradle"))) {
@@ -131,23 +242,31 @@ function detectPolyglotProject(root, file = "") {
     if (has("src/main/kotlin") || /kotlin\s*\(\s*["']jvm["']|org\.jetbrains\.kotlin/.test(gradle)) language = "kotlin";
   }
   if (!language && (has("pom.xml") || has("build.gradle") || has("build.gradle.kts"))) return null;
-  const sources = sourceFiles(root);
-  if (!language && sources.some((candidate) => /\.java$/i.test(candidate))) return null;
+  let cachedSources = null;
+  const getSources = () => (cachedSources ??= sourceFiles(root, 5, customLanguages));
+  if (!language && getSources().some((candidate) => /\.java$/i.test(candidate))) return null;
   if (!language && has("CMakeLists.txt")) {
-    language = sources.map(languageForFile).find((id) => ["cpp", "objective-cpp", "objective-c", "c"].includes(id)) || "cpp";
+    language = getSources().map((s) => languageForFile(s, customLanguages)).find((id) => ["cpp", "objective-cpp", "objective-c", "c"].includes(id)) || "cpp";
     buildFile = "CMakeLists.txt";
   }
-  if (!language) language = sources.map(languageForFile).find(Boolean) || "";
-  const definition = PROJECT_LANGUAGES[language];
+  if (!language) language = getSources().map((s) => languageForFile(s, customLanguages)).find(Boolean) || "";
+  const customDefinition = customLanguages.find((c) => c.id === language);
+  const definition = PROJECT_LANGUAGES[language] || (customDefinition ? {
+    name: customDefinition.name,
+    extension: customDefinition.extensions[0] ? `.${customDefinition.extensions[0]}` : "",
+    main: customDefinition.filenames?.[0] || (customDefinition.extensions[0] ? `main.${customDefinition.extensions[0]}` : "main"),
+  } : null);
   if (!definition) return null;
   if (!buildFile) {
     if (language === "csharp") buildFile = csproj || null;
+    else if (language === "fsharp") buildFile = fsproj || null;
+    else if (language === "nim") buildFile = nimble || null;
     else if (language === "kotlin") buildFile = has("build.gradle.kts") ? "build.gradle.kts" : has("build.gradle") ? "build.gradle" : has("pom.xml") ? "pom.xml" : null;
     else if (language === "typescript") buildFile = has("tsconfig.json") ? "tsconfig.json" : has("package.json") ? "package.json" : null;
     else if (language === "javascript" || language === "node") buildFile = has("package.json") ? "package.json" : null;
-    else buildFile = manifests.find(([manifest, id]) => id === language && has(manifest))?.[0] || (has("CMakeLists.txt") ? "CMakeLists.txt" : null);
+    else buildFile = manifests.find(([manifest, id]) => id === language && has(manifest))?.[0] || cabal || (has("CMakeLists.txt") ? "CMakeLists.txt" : null);
   }
-  const mainFile = file || (has(definition.main) ? path.join(root, definition.main) : sources.find((candidate) => languageForFile(candidate) === language) || (language === "node" ? sources.find((candidate) => candidate.endsWith(".js")) : "") || "");
+  const mainFile = file || (has(definition.main) ? path.join(root, definition.main) : getSources().find((candidate) => languageForFile(candidate, customLanguages) === language) || (language === "node" ? getSources().find((candidate) => candidate.endsWith(".js")) : "") || "");
   return { language, type: definition.name, buildFile, mainFile };
 }
 
@@ -591,6 +710,59 @@ function projectFiles(language, name, sample, template = "standard", options = {
   } else if (language === "odin") {
     files["main.odin"] = `package main\n\nimport "core:fmt"\n\nmain :: proc() {\n    fmt.println(${JSON.stringify(greeting)})\n}\n`;
     files["ols.json"] = `{\n  "$schema": "https://raw.githubusercontent.com/DanielGavin/ols/master/misc/ols.schema.json"\n}\n`;
+  } else if (language === "haskell") {
+    files[`${packageName}.cabal`] = `cabal-version: 3.0\nname: ${packageName.replace(/_/g, "-")}\nversion: 0.1.0.0\n\nexecutable ${packageName.replace(/_/g, "-")}\n    main-is: Main.hs\n    hs-source-dirs: app\n    default-language: Haskell2010\n    build-depends: base >=4.14\n`;
+    if (sample) {
+      files["app/Main.hs"] = `module Main where\n\nmain :: IO ()\nmain = putStrLn ${JSON.stringify(greeting)}\n`;
+    }
+  } else if (language === "ocaml") {
+    files["dune-project"] = `(lang dune 3.0)\n(name ${packageName})\n`;
+    files["bin/dune"] = `(executable\n (public_name ${packageName})\n (name main))\n`;
+    if (sample) {
+      files["bin/main.ml"] = `let () =\n  print_endline ${JSON.stringify(greeting)}\n`;
+    }
+  } else if (language === "fsharp") {
+    files[`${name}.fsproj`] = `<Project Sdk="Microsoft.NET.Sdk">\n  <PropertyGroup>\n    <OutputType>Exe</OutputType>\n    <TargetFramework>net8.0</TargetFramework>\n  </PropertyGroup>\n  <ItemGroup>\n    <Compile Include="Program.fs" />\n  </ItemGroup>\n</Project>\n`;
+    if (sample) {
+      files["Program.fs"] = `[<EntryPoint>]\nlet main _argv =\n    printfn ${JSON.stringify(greeting)}\n    0\n`;
+    }
+  } else if (language === "clojure") {
+    files["deps.edn"] = `{:paths ["src" "resources"]\n :deps {org.clojure/clojure {:mvn/version "1.11.1"}}}\n`;
+    if (sample) {
+      files["src/app/core.clj"] = `(ns app.core\n  (:gen-class))\n\n(defn -main [& _args]\n  (println ${JSON.stringify(greeting)}))\n`;
+    }
+  } else if (language === "erlang") {
+    files["rebar.config"] = `{erl_opts, [debug_info]}.\n{deps, []}.\n`;
+    if (sample) {
+      files["src/main.erl"] = `-module(main).\n-export([start/0, main/1]).\n\nstart() ->\n    io:format(${JSON.stringify(`${greeting}~n`)}).\n\nmain(_Args) ->\n    start().\n`;
+    }
+  } else if (language === "nim") {
+    files[`${packageName}.nimble`] = `version       = "0.1.0"\nauthor        = "KiwiIDE"\ndescription   = ${JSON.stringify(desc)}\nlicense       = "MIT"\nsrcDir        = "src"\nbin           = @["main"]\nrequires "nim >= 2.0.0"\n`;
+    if (sample) {
+      files["src/main.nim"] = `when isMainModule:\n  echo ${JSON.stringify(greeting)}\n`;
+    }
+  } else if (language === "julia") {
+    files["Project.toml"] = `name = ${JSON.stringify(name)}\nversion = "0.1.0"\n`;
+    if (sample) {
+      files["src/main.jl"] = `function main()\n    println(${JSON.stringify(greeting)})\nend\n\nif abspath(PROGRAM_FILE) == @__FILE__\n    main()\nend\n`;
+    }
+  } else if (language === "v") {
+    files["v.mod"] = `Module {\n\tname: ${JSON.stringify(packageName)}\n\tdescription: ${JSON.stringify(desc)}\n\tversion: '0.1.0'\n\tlicense: 'MIT'\n\tdependencies: []\n}\n`;
+    if (sample) {
+      files["main.v"] = `module main\n\nfn main() {\n\tprintln('${greeting.replace(/'/g, "\\'")}')\n}\n`;
+    }
+  } else if (language === "gleam") {
+    files["gleam.toml"] = `name = ${JSON.stringify(packageName)}\nversion = "0.1.0"\n`;
+    if (sample) {
+      files["src/app.gleam"] = `import gleam/io\n\npub fn main() {\n  io.println(${JSON.stringify(greeting)})\n}\n`;
+    }
+  } else if (language === "solidity") {
+    files["foundry.toml"] = `[profile.default]\nsrc = "contracts"\nout = "out"\nlibs = ["lib"]\n`;
+    if (sample) {
+      files["contracts/Main.sol"] = `// SPDX-License-Identifier: MIT\npragma solidity ^0.8.24;\n\ncontract Main {\n    string public greeting = ${JSON.stringify(greeting)};\n}\n`;
+    }
+  } else if (language === "nix") {
+    files["default.nix"] = `{ pkgs ? import <nixpkgs> {} }:\npkgs.writeShellScriptBin ${JSON.stringify(packageName)} ''\n  echo ${JSON.stringify(greeting)}\n''\n`;
   } else {
     const cmakeLanguage = { c: "C", cpp: "CXX", "objective-c": "OBJC", "objective-cpp": "OBJCXX" }[language];
     const main = PROJECT_LANGUAGES[language].main;
@@ -616,6 +788,7 @@ class PolyglotProjectService {
     this.spawnImpl = options.spawnImpl || spawn;
     this.terminate = options.terminateImpl || terminateProcessTree;
     this.toolchainRoot = options.toolchainRoot || "";
+    this.environments = options.environments;
     this.running = new Map();
     this.nextOperation = 0;
   }
@@ -623,25 +796,41 @@ class PolyglotProjectService {
   detect(root, file = "") {
     root = this.guard.assertWorkspace(root);
     if (file) file = this.guard.assertAllowed(file, root);
-    return detectPolyglotProject(root, file);
+    const customLanguages = readCustomLanguages(root, this.settings?.get?.());
+    return detectPolyglotProject(root, file, customLanguages);
   }
 
   async create(spec) {
     const parent = this.guard.assertWorkspace(spec.location);
     const name = safeName(spec.name);
-    const language = String(spec.language || "");
-    if (!Object.hasOwn(PROJECT_LANGUAGES, language)) throw new Error("Diese Projektsprache wird nicht unterstützt.");
+    const language = String(spec.language || "").toLowerCase();
+    const customLanguages = readCustomLanguages("", this.settings?.get?.());
+    const customDef = customLanguages.find((item) => item.id === language);
+    if (!Object.hasOwn(PROJECT_LANGUAGES, language) && !customDef) throw new Error("Diese Projektsprache wird nicht unterstützt.");
     const root = this.guard.assertAllowed(path.join(parent, name), parent);
     // mkdir without recursive reserves the root atomically: creation never
     // writes over an existing project, including two clicks in the same tick.
     await fsp.mkdir(root);
-    const files = projectFiles(language, name, spec.sampleClass !== false, spec.template || "standard", spec);
+    let files;
+    let mainRelative;
+    if (customDef && !Object.hasOwn(PROJECT_LANGUAGES, language)) {
+      const ext = customDef.extensions?.[0] ? `.${customDef.extensions[0]}` : "";
+      mainRelative = customDef.filenames?.[0] || `main${ext}`;
+      files = {
+        ".kiwi/language.json": `${JSON.stringify({ version: 1, language, template: spec.template || "standard" }, null, 2)}\n`,
+        "README.md": `# ${name}\n\n${spec.description || "Created with Kiwi IDE."}\n`,
+        ...(spec.sampleClass !== false ? { [mainRelative]: customDef.sampleCode || `// Hello from ${customDef.name}!\n` } : {}),
+      };
+    } else {
+      files = projectFiles(language, name, spec.sampleClass !== false, spec.template || "standard", spec);
+      mainRelative = PROJECT_LANGUAGES[language].main;
+    }
     for (const [relative, content] of Object.entries(files)) {
       const file = this.guard.assertAllowed(path.join(root, relative), parent);
       await fsp.mkdir(path.dirname(file), { recursive: true });
       await fsp.writeFile(file, content, { encoding: "utf8", flag: "wx" });
     }
-    await fsp.mkdir(path.join(root, path.dirname(PROJECT_LANGUAGES[language].main)), { recursive: true });
+    await fsp.mkdir(path.join(root, path.dirname(mainRelative)), { recursive: true });
     if (language === "php") await fsp.mkdir(path.join(root, "src"), { recursive: true });
     if (spec.initGit) {
       try {
@@ -654,34 +843,39 @@ class PolyglotProjectService {
     }
     this.guard.register(root);
     await this.settings?.rememberWorkspace?.(root);
-    const entryCandidate = files[PROJECT_LANGUAGES[language].main] !== undefined
-      ? PROJECT_LANGUAGES[language].main
-      : (spec.sampleClass === false ? "" : Object.keys(files).find((k) => /\.(py|rs|go|php|lua|c|cpp|cs|kt|ts|tsx|js|jsx)$/i.test(k) && !k.includes("test")) || PROJECT_LANGUAGES[language].main);
+    const entryCandidate = files[mainRelative] !== undefined
+      ? mainRelative
+      : (spec.sampleClass === false ? "" : Object.keys(files).find((k) => /\.(py|rs|go|php|lua|c|cpp|cs|kt|ts|tsx|js|jsx|hs|ml|fs|clj|erl|nim|jl|v|gleam|sol|nix)$/i.test(k) && !k.includes("test")) || mainRelative);
     const mainFile = spec.sampleClass === false ? "" : path.join(root, entryCandidate);
-    return { root, type: PROJECT_LANGUAGES[language].name, language, mainFile };
+    return { root, type: customDef?.name || PROJECT_LANGUAGES[language].name, language, mainFile };
   }
 
   async plan({ root, file = "", action = "run", language = "" }) {
     root = this.guard.assertWorkspace(root);
     if (file) file = this.guard.assertAllowed(file, root);
+    const customLanguages = readCustomLanguages(root, this.settings?.get?.());
     const detected = this.detect(root, file);
-    language = language || languageForFile(file) || detected?.language || "";
-    if (!Object.hasOwn(PROJECT_LANGUAGES, language)) throw new Error("Für diese Datei ist keine ausführbare Sprache erkannt worden.");
+    language = (language || languageForFile(file, customLanguages) || detected?.language || "").toLowerCase();
+    const customDef = customLanguages.find((item) => item.id === language);
+    if (!Object.hasOwn(PROJECT_LANGUAGES, language) && !customDef) throw new Error("Für diese Datei ist keine ausführbare Sprache erkannt worden.");
     if (!["run", "build", "test", "clean", "debug"].includes(action)) throw new Error("Unbekannte Projektaktion.");
-    const sources = sourceFiles(root).filter((candidate) => languageForFile(candidate) === language);
-    const mainFile = (languageForFile(file) === language ? file : "") || (fs.existsSync(path.join(root, PROJECT_LANGUAGES[language].main)) ? path.join(root, PROJECT_LANGUAGES[language].main) : sources[0]);
+    const sources = sourceFiles(root, 5, customLanguages).filter((candidate) => languageForFile(candidate, customLanguages) === language);
+    const defaultMain = PROJECT_LANGUAGES[language]?.main || customDef?.filenames?.[0] || (customDef?.extensions?.[0] ? `main.${customDef.extensions[0]}` : "");
+    const mainFile = (languageForFile(file, customLanguages) === language ? file : "") || (defaultMain && fs.existsSync(path.join(root, defaultMain)) ? path.join(root, defaultMain) : sources[0]);
     const outputRoot = this.guard.assertAllowed(path.join(root, ".kiwi", "build"), root);
+    const environment = this.environments ? await this.environments.prepare(root) : null;
     const steps = [];
-    const add = (command, args, extra = {}) => steps.push({ command, args, cwd: root, ...extra });
+    const add = (command, args, extra = {}) => steps.push({ command, args, cwd: root, ...extra, ...(environment ? { env: { ...environment.env, ...(extra.env || {}) } } : {}) });
     const has = (name) => fs.existsSync(path.join(root, name));
-    const tool = (names) => findExecutable(names);
+    const tool = (names) => environment ? this.environments.command(environment,names) : findExecutable(names);
     let url;
-    if (action === "clean" && (["python", "php", "lua", "kotlin", "c", "cpp", "objective-c", "objective-cpp", "dart", "zig", "swift", "ruby", "elixir", "r", "scala", "shell", "powershell", "perl", "gdscript", "sql", "terraform", "assembly", "autohotkey", "odin"].includes(language)
+    if (action === "clean" && (["python", "php", "lua", "kotlin", "c", "cpp", "objective-c", "objective-cpp", "dart", "zig", "swift", "ruby", "elixir", "r", "scala", "shell", "powershell", "perl", "gdscript", "sql", "terraform", "assembly", "autohotkey", "odin", "haskell", "ocaml", "fsharp", "clojure", "erlang", "nim", "julia", "v", "gleam", "solidity", "nix"].includes(language)
+      || (customDef && !Object.hasOwn(PROJECT_LANGUAGES, language))
       || language === "rust" && !has("Cargo.toml") || language === "go" && !has("go.mod") && !has("go.work"))) {
       steps.push({ internal: "clean", path: outputRoot, cwd: root, command: "", args: [] });
     } else if (language === "python") {
       const interpreter = [path.join(root, ".venv", process.platform === "win32" ? "Scripts/python.exe" : "bin/python"), path.join(root, "venv", process.platform === "win32" ? "Scripts/python.exe" : "bin/python")].find((candidate) => fs.existsSync(candidate));
-      const command = interpreter || tool(process.platform === "win32" ? ["python", "python3", "py"] : ["python3", "python"]);
+      const command = environment ? tool(["python", "python3", "py"]) : interpreter || tool(process.platform === "win32" ? ["python", "python3", "py"] : ["python3", "python"]);
       const env = { PYTHONPYCACHEPREFIX: path.join(outputRoot, "python-cache"), PYTHONUNBUFFERED: "1" };
       if (action === "test") add(command, ["-m", "unittest", "discover", ...(has("tests") ? ["-s", "tests"] : [])], { env });
       else if (action === "build") {
@@ -970,6 +1164,108 @@ class PolyglotProjectService {
       if (action === "test") add(odin, ["test", "."]);
       else if (action === "build") add(odin, ["build", "."]);
       else add(odin, ["run", mainFile || "."]);
+    } else if (language === "haskell") {
+      const cabal = tool(process.platform === "win32" ? ["cabal.exe", "cabal"] : ["cabal"]);
+      const stack = tool(process.platform === "win32" ? ["stack.exe", "stack"] : ["stack"]);
+      const runghc = tool(process.platform === "win32" ? ["runghc.exe", "runghc"] : ["runghc"]);
+      const ghc = tool(process.platform === "win32" ? ["ghc.exe", "ghc"] : ["ghc"]);
+      if (has("stack.yaml")) add(stack, [action === "test" ? "test" : action === "build" ? "build" : "run"]);
+      else if (has("cabal.project") || fs.readdirSync(root).some((n) => /\.cabal$/i.test(n))) add(cabal, [action === "test" ? "test" : action === "build" ? "build" : "run"]);
+      else if (mainFile) {
+        if (action === "build") add(ghc, ["-outputdir", path.join(outputRoot, "native"), "-o", path.join(outputRoot, "native", process.platform === "win32" ? "app.exe" : "app"), mainFile]);
+        else add(runghc, [mainFile]);
+      }
+    } else if (language === "ocaml") {
+      const dune = tool(process.platform === "win32" ? ["dune.exe", "dune"] : ["dune"]);
+      const ocaml = tool(process.platform === "win32" ? ["ocaml.exe", "ocaml"] : ["ocaml"]);
+      if (has("dune-project")) {
+        if (action === "test") add(dune, ["runtest"]);
+        else if (action === "build") add(dune, ["build"]);
+        else add(dune, ["exec", path.basename(mainFile || "main", ".ml")]);
+      } else if (mainFile) {
+        add(ocaml, [mainFile]);
+      }
+    } else if (language === "fsharp") {
+      const dotnet = tool(process.platform === "win32" ? ["dotnet.exe", "dotnet"] : ["dotnet"]);
+      const fsproj = fs.readdirSync(root).find((entry) => /\.fsproj$/i.test(entry));
+      if (fsproj) {
+        add(dotnet, action === "run" ? ["run", "--project", path.join(root, fsproj)] : [action, path.join(root, fsproj)]);
+      } else if (mainFile) {
+        add(dotnet, ["fsi", mainFile]);
+      }
+    } else if (language === "clojure") {
+      const clj = tool(process.platform === "win32" ? ["clojure.exe", "clojure.cmd", "clojure", "clj"] : ["clojure", "clj"]);
+      if (has("deps.edn")) {
+        if (action === "test") add(clj, ["-X:test"]);
+        else if (mainFile) add(clj, ["-M", mainFile]);
+        else add(clj, ["-M", "-m", "app.core"]);
+      } else if (mainFile) {
+        add(clj, [mainFile]);
+      }
+    } else if (language === "erlang") {
+      const rebar3 = tool(process.platform === "win32" ? ["rebar3.cmd", "rebar3"] : ["rebar3"]);
+      const escript = tool(process.platform === "win32" ? ["escript.exe", "escript"] : ["escript"]);
+      const erlc = tool(process.platform === "win32" ? ["erlc.exe", "erlc"] : ["erlc"]);
+      if (has("rebar.config")) {
+        if (action === "test") add(rebar3, ["eunit"]);
+        else if (action === "build") add(rebar3, ["compile"]);
+        else if (mainFile) add(escript, [mainFile]);
+        else add(rebar3, ["shell"]);
+      } else if (mainFile) {
+        if (action === "build") add(erlc, ["-o", path.join(outputRoot, "native"), mainFile]);
+        else add(escript, [mainFile]);
+      }
+    } else if (language === "nim") {
+      const nim = tool(process.platform === "win32" ? ["nim.exe", "nim"] : ["nim"]);
+      const nimble = tool(process.platform === "win32" ? ["nimble.exe", "nimble"] : ["nimble"]);
+      if (fs.readdirSync(root).some((n) => /\.nimble$/i.test(n))) {
+        if (action === "test") add(nimble, ["test"]);
+        else if (action === "build") add(nimble, ["build"]);
+        else if (mainFile) add(nim, ["c", "-r", "--outDir:" + path.join(outputRoot, "native"), mainFile]);
+        else add(nimble, ["run"]);
+      } else if (mainFile) {
+        add(nim, action === "build" ? ["c", "--outDir:" + path.join(outputRoot, "native"), mainFile] : ["c", "-r", "--outDir:" + path.join(outputRoot, "native"), mainFile]);
+      }
+    } else if (language === "julia") {
+      const julia = tool(process.platform === "win32" ? ["julia.exe", "julia"] : ["julia"]);
+      if (action === "test" && has("test/runtests.jl")) add(julia, ["--project=.", "test/runtests.jl"]);
+      else if (mainFile) add(julia, [has("Project.toml") ? "--project=." : "--startup-file=no", mainFile]);
+    } else if (language === "v") {
+      const v = tool(process.platform === "win32" ? ["v.exe", "v"] : ["v"]);
+      if (action === "test") add(v, ["test", "."]);
+      else if (action === "build") add(v, ["-o", path.join(outputRoot, "native", process.platform === "win32" ? "app.exe" : "app"), mainFile || "."]);
+      else add(v, ["run", mainFile || "."]);
+    } else if (language === "gleam") {
+      const gleam = tool(process.platform === "win32" ? ["gleam.exe", "gleam"] : ["gleam"]);
+      add(gleam, [action === "test" ? "test" : action === "build" ? "build" : "run"]);
+    } else if (language === "solidity") {
+      const forge = tool(process.platform === "win32" ? ["forge.exe", "forge"] : ["forge"]);
+      const solc = tool(process.platform === "win32" ? ["solc.exe", "solc"] : ["solc"]);
+      if (has("foundry.toml")) add(forge, [action === "test" ? "test" : "build"]);
+      else if (mainFile) add(solc, ["--bin", mainFile]);
+    } else if (language === "nix") {
+      const nix = tool(process.platform === "win32" ? ["nix.exe", "nix"] : ["nix"]);
+      const nixInstantiate = tool(process.platform === "win32" ? ["nix-instantiate.exe", "nix-instantiate"] : ["nix-instantiate"]);
+      if (has("flake.nix")) add(nix, [action === "test" ? "flake" : action === "build" ? "build" : "run", ...(action === "test" ? ["check"] : [])]);
+      else if (mainFile) add(nixInstantiate, ["--parse", mainFile]);
+    } else if (customDef) {
+      const template = action === "test"
+        ? (customDef.testCommand || customDef.runCommand)
+        : action === "build"
+          ? (customDef.buildCommand || customDef.runCommand)
+          : customDef.runCommand;
+      if (!template || !String(template).trim()) {
+        throw new Error(`Für ${customDef.name} ist kein Befehl (${action}) konfiguriert.`);
+      }
+      const tokens = splitCommandArgs(template, {
+        file: mainFile || "",
+        dir: mainFile ? path.dirname(mainFile) : root,
+        root,
+        name: mainFile ? path.basename(mainFile, path.extname(mainFile)) : path.basename(root),
+      });
+      if (tokens.length > 0) {
+        add(tool([tokens[0]]), tokens.slice(1));
+      }
     }
     if (!steps.length) throw new Error("Es wurde keine passende Quelldatei zum Ausführen oder Bauen gefunden.");
     return { root, language, action, steps, ...(url ? { url } : {}) };
@@ -1000,6 +1296,7 @@ class PolyglotProjectService {
   }
 
   output(operation, text, stream) {
+    operation.onOutput?.(text, stream);
     this.send("polyglot:output", { root: operation.root, text, stream, action: operation.action, operationId: operation.operationId });
   }
 
@@ -1011,7 +1308,9 @@ class PolyglotProjectService {
 
   async runPlan(operation, plan) {
     let code = 0;
-    for (const step of plan.steps) {
+    let finalCode = 0;
+    for (const [stepIndex, step] of plan.steps.entries()) {
+      operation.onStepStart?.(stepIndex);
       if (operation.stopped) { code = 1; break; }
       if (step.internal === "clean") {
         const managed = this.guard.assertAllowed(path.join(plan.root, ".kiwi", "build"), plan.root);
@@ -1024,9 +1323,21 @@ class PolyglotProjectService {
         const executable = this.nativeExecutable(step.path);
         code = await this.runProcess(operation, { command: executable, args: [], cwd: plan.root });
       } else code = await this.runProcess(operation, step);
-      if (code !== 0) break;
+      operation.onStep?.(stepIndex,code);
+      if (code !== 0) { finalCode = code; if (!step.continueOnFailure) break; }
     }
-    this.finish(operation, code);
+    await operation.onFinished?.(finalCode || code, operation.stopped);
+    this.finish(operation, finalCode || code);
+  }
+
+  async executePrepared(plan, hooks = {}) {
+    const root = this.guard.assertWorkspace(plan.root);
+    if (this.running.has(root)) throw new Error('A process is already running for this project.');
+    const operationId = `polyglot-${++this.nextOperation}`;
+    const operation = {root,operationId,action:plan.action,child:null,stopped:false,...hooks};
+    this.running.set(root,operation);
+    void this.runPlan(operation,plan).catch(async error=>{this.output(operation,`${error.message}\n`,'stderr');try{await operation.onFinished?.(1,operation.stopped);}finally{this.finish(operation,1);}});
+    return {started:true,root,operationId,action:plan.action,language:plan.language,command:plan.steps[0]?.command};
   }
 
   nativeExecutable(build) {

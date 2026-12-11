@@ -13,8 +13,79 @@ const CURRENT_SETTINGS_VERSION = 7;
  */
 const LOCALES = ["de", "en", "fr", "es", "it", "nl", "pl", "pt", "hu", "tr", "ru"];
 
+const CUSTOM_SYNTAX_PROFILES = new Set([
+  "c-like", "python-like", "hash-script", "lua-like", "ruby-like", "elixir-like",
+  "shell", "powershell", "lisp", "ml", "markup", "html", "css", "yaml",
+  "toml", "sql", "hcl", "assembly", "autohotkey", "none",
+]);
+
+function normalizeCustomLanguages(items) {
+  if (!Array.isArray(items)) return [];
+  const seen = new Set();
+  const result = [];
+  for (const item of items) {
+    if (!item || typeof item !== "object") continue;
+    const id = String(item.id || "").trim().toLowerCase();
+    if (!/^[a-z][a-z0-9_-]{0,31}$/.test(id) || seen.has(id)) continue;
+    seen.add(id);
+    const name = String(item.name || id).trim().slice(0, 64) || id;
+    const extensions = Array.isArray(item.extensions)
+      ? [...new Set(item.extensions.map((ext) => String(ext || "").trim().replace(/^\./, "").toLowerCase()).filter((ext) => /^[a-z0-9_+.-]{1,16}$/.test(ext)))].slice(0, 16)
+      : [];
+    const filenames = Array.isArray(item.filenames)
+      ? [...new Set(item.filenames.map((file) => String(file || "").trim().toLowerCase()).filter((file) => /^[a-z0-9._-]{1,64}$/.test(file)))].slice(0, 16)
+      : [];
+    const profile = CUSTOM_SYNTAX_PROFILES.has(item.syntaxProfile) ? item.syntaxProfile : "c-like";
+    const blockComment = Array.isArray(item.blockComment) && item.blockComment.length === 2
+      && typeof item.blockComment[0] === "string" && typeof item.blockComment[1] === "string"
+      && item.blockComment[0].trim() && item.blockComment[1].trim()
+      ? [item.blockComment[0].trim().slice(0, 16), item.blockComment[1].trim().slice(0, 16)]
+      : undefined;
+    const snippets = Array.isArray(item.snippets)
+      ? item.snippets
+        .filter((s) => s && typeof s.label === "string" && typeof s.insertText === "string")
+        .map((s) => ({
+          label: s.label.trim().slice(0, 64),
+          insertText: s.insertText.slice(0, 2048),
+          ...(typeof s.detail === "string" && s.detail.trim() ? { detail: s.detail.trim().slice(0, 128) } : {}),
+        }))
+        .slice(0, 32)
+      : [];
+    result.push({
+      id,
+      name,
+      extensions,
+      ...(filenames.length ? { filenames } : {}),
+      syntaxProfile: profile,
+      ...(typeof item.lineComment === "string" ? { lineComment: item.lineComment.trim().slice(0, 16) } : {}),
+      ...(blockComment ? { blockComment } : {}),
+      nestedBlockComments: Boolean(item.nestedBlockComments),
+      ...(Array.isArray(item.keywords) ? { keywords: item.keywords.map((k) => String(k || "").trim()).filter(Boolean).slice(0, 200) } : {}),
+      ...(Array.isArray(item.builtins) ? { builtins: item.builtins.map((b) => String(b || "").trim()).filter(Boolean).slice(0, 200) } : {}),
+      ...(snippets.length ? { snippets } : {}),
+      ...(typeof item.sampleCode === "string" && item.sampleCode ? { sampleCode: item.sampleCode.slice(0, 8192) } : {}),
+      ...(typeof item.runCommand === "string" && item.runCommand.trim() ? { runCommand: item.runCommand.trim().slice(0, 512) } : {}),
+      ...(typeof item.buildCommand === "string" && item.buildCommand.trim() ? { buildCommand: item.buildCommand.trim().slice(0, 512) } : {}),
+      ...(typeof item.testCommand === "string" && item.testCommand.trim() ? { testCommand: item.testCommand.trim().slice(0, 512) } : {}),
+      ...(item.languageServer && typeof item.languageServer === "object" && typeof item.languageServer.command === "string" && item.languageServer.command.trim() ? {
+        languageServer: {
+          enabled: item.languageServer.enabled !== false,
+          command: item.languageServer.command.trim().slice(0, 512),
+          ...(Array.isArray(item.languageServer.args) ? { args: item.languageServer.args.map((arg) => String(arg)).slice(0, 32) } : {}),
+        },
+      } : {}),
+      ...(typeof item.lspCommand === "string" && item.lspCommand.trim() ? { lspCommand: item.lspCommand.trim().slice(0, 512) } : {}),
+      ...(Array.isArray(item.lspArgs) ? { lspArgs: item.lspArgs.map((arg) => String(arg)).slice(0, 32) } : {}),
+      lspEnabled: item.lspEnabled !== false,
+    });
+    if (result.length >= 64) break;
+  }
+  return result;
+}
+
 const defaults = {
   languageServers: {},
+  customLanguages: [],
   schemaVersion: CURRENT_SETTINGS_VERSION,
   jdkPath: "",
   /** Where downloads land. Empty means Kiwi's own folder under the profile. */
@@ -309,13 +380,14 @@ function migrateSettings(value) {
     schemaVersion: CURRENT_SETTINGS_VERSION,
     languageServers: Object.fromEntries(
       Object.entries(allowed.languageServers && typeof allowed.languageServers === "object" ? allowed.languageServers : {})
-        .filter(([key, value]) => /^[a-z][a-z+-]{0,31}$/.test(key) && value && typeof value === "object")
+        .filter(([key, value]) => /^[a-z][a-z0-9_+-]{0,31}$/.test(key) && value && typeof value === "object")
         .map(([key, value]) => [key, {
           enabled: value.enabled !== false,
           command: typeof value.command === "string" ? value.command.trim().slice(0, 4096) : "",
           args: Array.isArray(value.args) ? value.args.filter((arg) => typeof arg === "string").slice(0, 64) : [],
         }]),
     ),
+    customLanguages: normalizeCustomLanguages(allowed.customLanguages),
     // The renderer owns the command catalogue and fills in defaults for
     // anything unbound, so unknown ids are kept rather than dropped. Only the
     // shape is enforced here: a shortcut is a short string, "" means off.

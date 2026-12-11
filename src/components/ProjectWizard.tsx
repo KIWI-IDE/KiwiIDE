@@ -26,6 +26,7 @@ import type { ProjectSpec } from "../types";
 import { KiwiLogo } from "./KiwiLogo";
 import { t } from "../i18n";
 import { JAVA_LANGUAGE_LEVELS } from "../language-levels";
+import { getCustomLanguages } from "../language/language-catalog";
 
 export interface LanguageDef {
   id: NonNullable<ProjectSpec["language"]>;
@@ -64,6 +65,17 @@ const PROJECT_LANGUAGES_LIST: LanguageDef[] = [
   { id: "assembly", name: "Assembly", glyph: "ASM", subtitle: "x86_64 Low-Level & HW", icon: Binary },
   { id: "autohotkey", name: "AutoHotkey", glyph: "AHK", subtitle: "Windows Desktop Automation", icon: Terminal },
   { id: "odin", name: "Odin", glyph: "Odin", subtitle: "Fast Data-Oriented Systems", icon: Hammer },
+  { id: "haskell", name: "Haskell", glyph: "Hs", subtitle: "Pure Functional & Lazy Types", icon: Braces },
+  { id: "ocaml", name: "OCaml", glyph: "Ml", subtitle: "Typed Functional & Native", icon: Code2 },
+  { id: "fsharp", name: "F#", glyph: "F#", subtitle: "Functional-First on .NET", icon: Layers },
+  { id: "clojure", name: "Clojure", glyph: "Clj", subtitle: "Modern Lisp on the JVM", icon: Braces },
+  { id: "erlang", name: "Erlang", glyph: "Erl", subtitle: "Concurrent & Fault-Tolerant", icon: Network },
+  { id: "nim", name: "Nim", glyph: "Nim", subtitle: "Expressive & Native Performance", icon: Zap },
+  { id: "julia", name: "Julia", glyph: "Jl", subtitle: "Scientific Computing & ML", icon: Blocks },
+  { id: "v", name: "V", glyph: "V", subtitle: "Fast Compilation & Safe Systems", icon: Hammer },
+  { id: "gleam", name: "Gleam", glyph: "Glm", subtitle: "Type-Safe Erlang/JS Functional", icon: Sparkles },
+  { id: "solidity", name: "Solidity", glyph: "Sol", subtitle: "Ethereum Smart Contracts", icon: Braces },
+  { id: "nix", name: "Nix", glyph: "Nix", subtitle: "Reproducible Builds & Flakes", icon: Package },
   { id: "objective-c", name: "Objective-C", glyph: "ObjC", subtitle: "Apple & GNUstep Native", icon: Binary },
   { id: "objective-cpp", name: "Objective-C++", glyph: "ObjC++", subtitle: "Hybrid C++ & Objective-C", icon: Code2 },
 ];
@@ -425,9 +437,48 @@ function computeStructurePreview(options: {
   } else if (options.language === "odin") {
     items.push({ path: "ols.json", isDir: false });
     if (options.sampleClass) items.push({ path: "main.odin", isDir: false });
-  } else {
+  } else if (options.language === "haskell") {
+    items.push({ path: `${baseName.toLowerCase().replace(/[^a-z0-9._-]/g, "-")}.cabal`, isDir: false });
+    if (options.sampleClass) items.push({ path: "app/Main.hs", isDir: false });
+  } else if (options.language === "ocaml") {
+    items.push({ path: "dune-project", isDir: false });
+    items.push({ path: "bin/dune", isDir: false });
+    if (options.sampleClass) items.push({ path: "bin/main.ml", isDir: false });
+  } else if (options.language === "fsharp") {
+    items.push({ path: `${baseName}.fsproj`, isDir: false });
+    if (options.sampleClass) items.push({ path: "Program.fs", isDir: false });
+  } else if (options.language === "clojure") {
+    items.push({ path: "deps.edn", isDir: false });
+    if (options.sampleClass) items.push({ path: "src/app/core.clj", isDir: false });
+  } else if (options.language === "erlang") {
+    items.push({ path: "rebar.config", isDir: false });
+    if (options.sampleClass) items.push({ path: "src/main.erl", isDir: false });
+  } else if (options.language === "nim") {
+    items.push({ path: `${baseName.toLowerCase().replace(/[^a-z0-9_]/g, "_")}.nimble`, isDir: false });
+    if (options.sampleClass) items.push({ path: "src/main.nim", isDir: false });
+  } else if (options.language === "julia") {
+    items.push({ path: "Project.toml", isDir: false });
+    if (options.sampleClass) items.push({ path: "src/main.jl", isDir: false });
+  } else if (options.language === "v") {
+    items.push({ path: "v.mod", isDir: false });
+    if (options.sampleClass) items.push({ path: "main.v", isDir: false });
+  } else if (options.language === "gleam") {
+    items.push({ path: "gleam.toml", isDir: false });
+    if (options.sampleClass) items.push({ path: "src/app.gleam", isDir: false });
+  } else if (options.language === "solidity") {
+    items.push({ path: "foundry.toml", isDir: false });
+    if (options.sampleClass) items.push({ path: "contracts/Main.sol", isDir: false });
+  } else if (options.language === "nix") {
+    items.push({ path: "default.nix", isDir: false });
+  } else if (options.language === "objective-c" || options.language === "objective-cpp") {
     items.push({ path: "CMakeLists.txt", isDir: false });
-    if (options.sampleClass) items.push({ path: "src/main.m", isDir: false });
+    if (options.sampleClass) items.push({ path: options.language === "objective-cpp" ? "src/main.mm" : "src/main.m", isDir: false });
+  } else {
+    const customLang = getCustomLanguages().find((item) => item.id === options.language);
+    if (customLang) {
+      const ext = customLang.extensions[0] ? `.${customLang.extensions[0]}` : "";
+      if (options.sampleClass) items.push({ path: customLang.filenames?.[0] || `main${ext}`, isDir: false });
+    }
   }
 
   return items;
@@ -464,8 +515,29 @@ export function ProjectWizard({
   const [createReadme, setCreateReadme] = useState(true);
   const [creating, setCreating] = useState(false);
   const [error, setError] = useState("");
+  const [languageFilter, setLanguageFilter] = useState("");
 
-  const languageDef = PROJECT_LANGUAGES_LIST.find((item) => item.id === language) || PROJECT_LANGUAGES_LIST[0];
+  const availableLanguages = useMemo<LanguageDef[]>(() => {
+    const customDefs: LanguageDef[] = getCustomLanguages()
+      .filter((item) => !PROJECT_LANGUAGES_LIST.some((builtin) => builtin.id === item.id))
+      .map((item) => ({
+        id: item.id,
+        name: item.name,
+        glyph: item.name.slice(0, 3),
+        subtitle: item.extensions.map((ext) => `.${ext}`).join(", ") || "Custom",
+        icon: FileCode2,
+      }));
+    return [...PROJECT_LANGUAGES_LIST, ...customDefs];
+  }, []);
+  const filteredLanguages = useMemo(() => {
+    const query = languageFilter.trim().toLowerCase();
+    if (!query) return availableLanguages;
+    return availableLanguages.filter((item) =>
+      item.name.toLowerCase().includes(query)
+      || item.id.toLowerCase().includes(query)
+      || item.subtitle.toLowerCase().includes(query));
+  }, [availableLanguages, languageFilter]);
+  const languageDef = availableLanguages.find((item) => item.id === language) || availableLanguages[0];
   const templates = TEMPLATES_BY_LANGUAGE[language] || [{ id: "standard", label: "Standard Application", description: "Basis-Starter", icon: Terminal }];
   const artifactId = name.toLowerCase().replace(/[^a-z0-9._-]/g, "-");
 
@@ -537,7 +609,14 @@ export function ProjectWizard({
           {/* Left Column: Language Selector */}
           <section className="project-types">
             <h3>{t("Projektsprache")}</h3>
-            {PROJECT_LANGUAGES_LIST.map((item) => (
+            <input
+              type="search"
+              value={languageFilter}
+              onChange={(event) => setLanguageFilter(event.target.value)}
+              placeholder={t("Sprachen durchsuchen …")}
+              style={{ width: "100%", marginBottom: "8px", padding: "6px 8px", borderRadius: "5px", border: "1px solid var(--border)", background: "var(--input-background, var(--background))", color: "inherit", font: "inherit", fontSize: "12px" }}
+            />
+            {filteredLanguages.map((item) => (
               <button
                 type="button"
                 key={item.id}

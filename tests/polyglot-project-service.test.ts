@@ -380,7 +380,7 @@ describe("polyglot process lifecycle", () => {
     expect(odinBuild.steps[0].args).toContain("build");
 
     // Clean for new languages
-    for (const lang of ["dart", "zig", "swift", "ruby", "elixir", "r", "scala", "shell", "powershell", "perl", "gdscript", "sql", "terraform", "assembly", "autohotkey", "odin"]) {
+    for (const lang of ["dart", "zig", "swift", "ruby", "elixir", "r", "scala", "shell", "powershell", "perl", "gdscript", "sql", "terraform", "assembly", "autohotkey", "odin", "haskell", "ocaml", "fsharp", "clojure", "erlang", "nim", "julia", "v", "gleam", "solidity", "nix"]) {
       const p = await create(lang, { name: `clean-${lang}` });
       const cleanPlan = await service.plan({ root: p.root, action: "clean" });
       expect(cleanPlan.steps[0].internal).toBe("clean");
@@ -391,5 +391,31 @@ describe("polyglot process lifecycle", () => {
     expect(languageForFile("index.js")).toBe("javascript");
     const files = projectFiles("typescript", "demo-ts", true);
     expect(files["src/index.ts"]).toContain("Hello");
+  });
+
+  it("supports custom user/workspace languages for detection, creation, and execution planning", async () => {
+    const customSettings = {
+      get: () => ({
+        customLanguages: [
+          {
+            id: "mydsl",
+            name: "MyDSL",
+            extensions: ["dsl"],
+            sampleCode: "fn main() {}\n",
+            runCommand: "mydsl-cli run {file}",
+            buildCommand: "mydsl-cli check {root}",
+          },
+        ],
+      }),
+    };
+    const customService = new PolyglotProjectService(guard, { settings: customSettings });
+    const proj = await customService.create({ location: parent, name: "dsl-app", language: "mydsl" });
+    expect(proj.language).toBe("mydsl");
+    expect(fs.existsSync(path.join(proj.root, "main.dsl"))).toBe(true);
+    expect(customService.detect(proj.root)).toMatchObject({ language: "mydsl", type: "MyDSL" });
+    const runPlan = await customService.plan({ root: proj.root, action: "run" });
+    expect(runPlan.steps[0].args).toEqual(["run", path.join(proj.root, "main.dsl")]);
+    const buildPlan = await customService.plan({ root: proj.root, action: "build" });
+    expect(buildPlan.steps[0].args).toEqual(["check", proj.root]);
   });
 });

@@ -16,6 +16,7 @@ export const defaultProjectInfo: ProjectInfo = {
 
 export const defaultIdeSettings: IdeSettings = {
   languageServers: {},
+  customLanguages: [],
   schemaVersion: 7,
   jdkPath: "",
   jdkInstallRoot: "",

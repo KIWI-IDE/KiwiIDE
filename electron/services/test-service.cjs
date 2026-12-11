@@ -11,18 +11,20 @@ class TestService {
     this.projects = projects;
     this.builds = builds;
     this.parser = new XMLParser({ ignoreAttributes: false, attributeNamePrefix: "" });
+    this.historyWrites = new Map();
   }
 
   async discover(root) {
     this.pathGuard.assertWorkspace(root);
+    if (this.polyglot && await this.polyglot.supports(root)) return this.polyglot.discover(root);
     const modules = await this.builds?.modules?.list?.(root).catch(() => []) || [];
     const files = await this.workspace.collectFiles(root, (candidate) =>
-      candidate.endsWith(".java") && /[\\/]src[\\/]test[\\/]/i.test(candidate),
+      /\.(?:java|kt)$/.test(candidate) && /[\\/]src[\\/]test[\\/]/i.test(candidate),
     );
     const suites = [];
     for (const file of files) {
       const source = await fs.readFile(file, "utf8");
-      const discovered = discoverTestsInSource(source, file);
+      const discovered = file.endsWith('.kt') ? discoverKotlinTests(source,file) : discoverTestsInSource(source, file);
       const module = modules
         .filter((candidate) => isInside(file, candidate.root))
         .sort((left, right) => right.root.length - left.root.length)[0];
@@ -36,7 +38,16 @@ class TestService {
   }
 
   async run(root, target) {
+    const polyglotTarget = Array.isArray(target)
+      ? target.some((item) => typeof item === "string" && item.startsWith("kiwi-test:"))
+      : (typeof target === "string" && target.startsWith("kiwi-test:")) || (target && typeof target === "object");
+    if (this.polyglot && (polyglotTarget || await this.polyglot.supports(root))) return this.polyglot.run(root, target);
     const project = await this.projects.detect(root);
+    if (Array.isArray(target)) {
+      const classes=[...new Set(target.map(value=>String(value).split('#')[0]))];
+      if(!classes.length)throw new Error('No tests were selected.');
+      return this.builds.execute({root,action:'test',configuration:project.type==='Gradle'?{type:'gradle',name:'Rerun failed test suites',target:'test '+classes.map(name=>'--tests '+JSON.stringify(name)).join(' ')}:{type:'junit',name:'Rerun failed test suites',target:classes.join(',')}});
+    }
     if (project.type === "Java") {
       throw new Error("JUnit-Tests benötigen in Plain-Java-Projekten einen Maven- oder Gradle-Build.");
     }
@@ -50,6 +61,11 @@ class TestService {
 
   async results(root) {
     root = this.pathGuard.assertWorkspace(root);
+    if (this.polyglot && await this.polyglot.supports(root)) {
+      const reports = await this.polyglot.results(root);
+      if (reports.length) await this.recordHistory(root,reports,crypto.createHash('sha256').update(JSON.stringify(reports)).digest('hex'));
+      return reports;
+    }
     const modules = await this.builds?.modules?.list?.(root).catch(() => []) || [];
     const moduleRoots = new Map([[path.resolve(root), ""]]);
     for (const module of modules) moduleRoots.set(path.resolve(module.root), module.id || "");
@@ -84,7 +100,7 @@ class TestService {
               name: test.name,
               className: test.classname || "",
               time: Number(test.time || 0),
-              status: test.failure || test.error ? "failed" : test.skipped ? "skipped" : "passed",
+              status: test.failure !== undefined || test.error !== undefined ? "failed" : test.skipped !== undefined ? "skipped" : "passed",
               message: test.failure?.message || test.error?.message || "",
               details: test.failure?.["#text"] || test.error?.["#text"] || "",
             })),
@@ -128,12 +144,19 @@ class TestService {
   }
 
   async recordHistory(root, reports, fingerprint) {
+    const previous=this.historyWrites.get(root) || Promise.resolve();
+    const current=previous.catch(()=>undefined).then(()=>this.writeHistory(root,reports,fingerprint));
+    this.historyWrites.set(root,current);
+    try{return await current;}finally{if(this.historyWrites.get(root)===current)this.historyWrites.delete(root);}
+  }
+
+  async writeHistory(root, reports, fingerprint) {
     const file = path.join(root, ".kiwi", "test-history.json");
     const stored = await fs.readFile(file, "utf8").then(JSON.parse).catch(() => ({ version: 1, runs: [] }));
     const runs = Array.isArray(stored.runs) ? stored.runs : [];
     if (runs[0]?.fingerprint === fingerprint) return;
     const cases = reports.flatMap((report) => report.cases.map((test) => ({
-      id: `${test.className}#${test.name}`,
+      id: test.target || `${test.className}#${test.name}`,
       moduleId: report.moduleId || "",
       className: test.className,
       name: test.name,
@@ -166,7 +189,7 @@ class TestService {
   async coverage(root) {
     root = this.pathGuard.assertWorkspace(root);
     const project = await this.projects.detect(root);
-    if (project.type === "Java") {
+    if (!["Maven", "Gradle"].includes(project.type)) {
       throw new Error("Testabdeckung benötigt ein Maven- oder Gradle-Projekt mit JUnit.");
     }
     if (project.type === "Maven") {
@@ -387,3 +410,15 @@ function isInside(candidate, root) {
 }
 
 module.exports = { TestService, discoverTestsInSource };
+
+function discoverKotlinTests(source,file) {
+  const packageName=source.match(/^\s*package\s+([\w.]+)/m)?.[1] || '';
+  const classes=[...source.matchAll(/\bclass\s+(\w+)/g)];const suites=new Map();
+  for(const match of source.matchAll(/@(?:[\w.]+\.)?(Test|ParameterizedTest|RepeatedTest)\b[^\n]*(?:\n\s*[^@\n]*)?\bfun\s+(?:`([^`]+)`|(\w+))\s*\(/g)) {
+    const owner=classes.filter(cls=>cls.index<match.index).at(-1)?.[1] || path.basename(file,'.kt');
+    const id=[packageName,owner].filter(Boolean).join('.'),name=match[2] || match[3];
+    const suite=suites.get(id)||{id,name:owner,packageName,file,language:'kotlin',framework:'JUnit',methods:[],status:'not-run'};
+    suite.methods.push({id:`${id}#${name}`,name,status:'not-run'});suites.set(id,suite);
+  }
+  return [...suites.values()];
+}

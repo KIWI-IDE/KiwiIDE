@@ -130,6 +130,7 @@ contextBridge.exposeInMainWorld("kiwi", {
     prepare: (root) => invoke("project:prepare", root),
     frameworkInfo: (root) => invoke("project:frameworkInfo", root),
     getSettings: (root) => invoke("project:getSettings", root),
+    environment: (root) => invoke("project:environment", root),
     updateSettings: (root, patch) => invoke("project:updateSettings", { root, patch }),
     repair: (root) => invoke("project:repair", root),
     createSourceElement: (root, parent, kind, name, options) =>
@@ -424,6 +425,7 @@ contextBridge.exposeInMainWorld("kiwi", {
     plan: (payload) => invoke("polyglot:plan", payload),
     execute: (payload) => invoke("polyglot:execute", payload),
     stopRun: (root) => invoke("polyglot:stopRun", root),
+    lint: (payload) => invoke("polyglot:lint", payload),
     onDiagnostics: (callback) => subscribe("polyglot:diagnostics", callback),
     onStatus: (callback) => subscribe("polyglot:status", callback),
     onLog: (callback) => subscribe("polyglot:log", callback),

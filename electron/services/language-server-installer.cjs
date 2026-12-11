@@ -14,6 +14,9 @@ const PACKAGES = Object.freeze({
   sql: "sql-language-server",
   dockerfile: "dockerfile-language-server-nodejs",
   yaml: "yaml-language-server",
+  solidity: "@nomicfoundation/solidity-language-server",
+  vue: "@vue/language-server",
+  svelte: "svelte-language-server",
 });
 const queues = new Map();
 
@@ -74,7 +77,7 @@ async function installAllLanguageServers(directory, options = {}) {
   const results = {};
 
   // 1. Managed npm language servers
-  const npmLangs = ["typescript", "javascript", "python", "php", "shell", "sql"];
+  const npmLangs = ["typescript", "javascript", "python", "php", "shell", "sql", "yaml", "dockerfile", "solidity", "vue", "svelte"];
   for (const lang of npmLangs) {
     try {
       results[lang] = await installManagedLanguageServer(lang, root, options);

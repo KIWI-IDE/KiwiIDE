@@ -46,7 +46,10 @@ connection.onRequest("textDocument/completion", (params, token) => {
   if (document?.text === "__CANCEL__") return new Promise((resolve) => token.onCancellationRequested(() => resolve({ items: [{ label: "cancelled" }] })));
   return { isIncomplete: false, items: [{ label: "fixtureCompletion", kind: 3, detail: document?.text || "missing" }] };
 });
-connection.onRequest("completionItem/resolve", (item) => ({ ...item, detail: JSON.stringify({ documents: Object.fromEntries(documents), notifications, initialization, pid: process.pid }) }));
+connection.onRequest("completionItem/resolve", (item) => {
+  if(item.diagnosticsPayload)connection.sendNotification('textDocument/publishDiagnostics',item.diagnosticsPayload);
+  return {...item,detail:JSON.stringify({documents:Object.fromEntries(documents),notifications,initialization,pid:process.pid,environmentMarker:process.env.KIWI_PROJECT_ENVIRONMENT})};
+});
 connection.onRequest("shutdown", () => null);
 connection.onNotification("exit", () => process.exit(0));
 connection.listen();

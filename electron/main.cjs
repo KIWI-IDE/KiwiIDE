@@ -21,7 +21,10 @@ const { VulnerabilityService } = require("./services/vulnerability-service.cjs")
 const { DeployService } = require("./services/deploy-service.cjs");
 const { assertExternalLinkUrl } = require("./services/external-link-service.cjs");
 const { PolyglotLanguageService } = require("./services/polyglot-language-service.cjs");
-const { PolyglotProjectService } = require("./services/polyglot-project-service.cjs");
+const { PolyglotProjectService, languageForFile } = require("./services/polyglot-project-service.cjs");
+const { PolyglotLinterService } = require("./services/polyglot-linter-service.cjs");
+const { PolyglotDebugService } = require("./services/polyglot-debug-service.cjs");
+const { ProjectEnvironmentService } = require("./services/project-environment.cjs");
 const { installManagedLanguageServer, installAllLanguageServers } = require("./services/language-server-installer.cjs");
 const { ARTWORK_DRIFT, artworkCss, artworkMarkup } = require("./services/brand-artwork.cjs");
 const { DropTokenService } = require("./services/drop-token-service.cjs");
@@ -310,6 +313,9 @@ async function recordCrash(kind, details) {
 const SHARED_OUTPUT_CHANNELS = new Set(["java:output", "java:exit", "debug:output", "debug:state"]);
 
 function send(channel, payload) {
+  if (channel === "workspace:changed" && services?.projectIndex && payload?.root) {
+    void services.projectIndex.applyChanges(payload.root, payload).catch(() => undefined);
+  }
   if (editorWindow && !editorWindow.isDestroyed()) editorWindow.webContents.send(channel, payload);
   if (SHARED_OUTPUT_CHANNELS.has(channel)) shareOutputWithGuests(channel, payload);
 }
@@ -1013,7 +1019,6 @@ async function createServices() {
       return callback(trusted.has(fingerprint) ? 0 : -3);
     });
   };
-  await applyNetworkSettings();
   // Everything already configured is approved again at startup. The playlist
   // is part of that: a picture chosen yesterday must still be shown today
   // without asking for it through the dialog a second time.
@@ -1037,22 +1042,12 @@ async function createServices() {
    * the place somebody was working in it is worth forgetting.
    */
   const editorStates = new SessionStoreService(userData, guard, "editor-states");
-  await workspaceState.load();
   const workspace = new WorkspaceService(guard, shell, send, settings);
   const downloadedJdkRoot = path.join(userData, "jdks");
   const projects = new ProjectService(guard, settings, toolchainRoot, downloadedJdkRoot);
   const modules = new ModuleService(guard, projects);
   const runConfigurations = new RunConfigService(guard);
   const cacheRecovery = new CacheRecoveryService(userData, send);
-  /*
-   * The task list survives a restart, so the first Gradle project of a session
-   * opens onto a filled tool window instead of paying seven seconds for the
-   * same answer again.
-   *
-   * The fingerprint covers what the file timestamps cannot see: a Kiwi that
-   * reads the task list differently, and a different bundled toolchain. An
-   * entry that does not match is discarded unread.
-   */
   const taskCache = new BuildTaskCache({
     directory: path.join(userData, "build-tasks"),
     fingerprint: [app.getVersion(), toolchainRoot].join("|"),
@@ -1061,12 +1056,18 @@ async function createServices() {
   const githubAuth = new GitHubAuthService(userData, safeStorage, undefined, {
     clientId: () => settings.get().githubClientId,
   });
-  await githubAuth.load();
+  await Promise.all([
+    applyNetworkSettings(),
+    workspaceState.load(),
+    githubAuth.load(),
+  ]);
   const git = new GitService(guard, githubAuth, {
     resolveBuildTool: (root, type) => builds.resolveBuildTool(root, type, true),
   });
   const tests = new TestService(guard, workspace, projects, builds);
-  const terminal = new TerminalService(guard, sendTerminal);
+  const environments = new ProjectEnvironmentService(guard, settings, {resolveJdk:async root=>{const project=await projects.detect(root);return !project.language || ['java','kotlin'].includes(project.language)?projects.detectJdk(root):null;}});
+  builds.environments = environments;
+  const terminal = new TerminalService(guard, sendTerminal, null, { environments });
   const tailer = new TailerService(guard, send);
   const managedLanguageServers = path.join(userData, "language-servers");
   if (!process.env.KIWI_E2E_USER_DATA && !app.commandLine.hasSwitch("remote-debugging-port")) {
@@ -1077,6 +1078,7 @@ async function createServices() {
     }, 3_000);
   }
   const polyglot = new PolyglotLanguageService(guard, () => settings.get(), send, {
+    environments,
     managedRoot: managedLanguageServers,
     kotlinEnvironment: async root => {
       const jdk = await projects.detectJdk(root);
@@ -1084,7 +1086,11 @@ async function createServices() {
       return { ...(jdk.available ? { JAVA_HOME: jdk.path } : {}), PATH: [jdk.available ? path.join(jdk.path, "bin") : "", gradle ? path.dirname(gradle) : "", process.env.PATH || ""].filter(Boolean).join(path.delimiter) };
     },
   });
-  const polyglotProjects = new PolyglotProjectService(guard, { send, settings, toolchainRoot });
+  const polyglotProjects = new PolyglotProjectService(guard, { send, settings, toolchainRoot, environments });
+  const polyglotLinter = new PolyglotLinterService(guard, { environments });
+  const { PolyglotTestService } = require('./services/polyglot-test-service.cjs');
+  tests.polyglot = new PolyglotTestService(guard, workspace, projects, polyglotProjects, environments, send);
+  tests.polyglot.unittestRunner = path.join(app.isPackaged ? process.resourcesPath : path.join(__dirname,'..','resources'),'test-runner','unittest_runner.py');
   const breakpoints = new BreakpointService(guard);
   const templates = new TemplateService(guard);
   const projectIndex = new IndexService(guard, workspace);
@@ -1093,6 +1099,7 @@ async function createServices() {
     // uses Eclipse's tabs, so saving a space-indented project re-indented
     // every line of it.
     () => ({ tabSize: settings.get().tabSize, insertSpaces: settings.get().insertSpaces }));
+  language.environments = environments;
   const debug = new DebugService(
     guard,
     workspace,
@@ -1101,6 +1108,7 @@ async function createServices() {
     send,
     (root, sourceFile) => language.runtimeClasspath(root, sourceFile),
   );
+  const polyglotDebug = new PolyglotDebugService(guard, environments, send);
   const bytecode = new BytecodeService(guard, projects, language);
   const javaRefactor = new JavaRefactorService(guard, workspace, modules, language);
   const workflow = new WorkflowService(guard);
@@ -1163,7 +1171,7 @@ async function createServices() {
     joinSecret: settings.get().discordJoinSecret,
   });
   app.setAccessibilitySupportEnabled(Boolean(settings.get().screenReaderMode));
-  return { guard, settings, workspaceState, sessionStore, editorStates, workspace, projects, modules, runConfigurations, builds, cacheRecovery, git, githubAuth, tests, terminal, tailer, debug, breakpoints, templates, projectIndex, bytecode, language, polyglot, polyglotProjects, managedLanguageServers, javaRefactor, workflow, dependencies, gradleEditor, dependencyCompatibility, githubActions, structuralSearch, macroStore, systemFonts, updates, httpClient, discord, vulnerabilities, deployments, downloadedJdkRoot };
+  return { guard, settings, workspaceState, sessionStore, editorStates, workspace, projects, modules, runConfigurations, builds, cacheRecovery, git, githubAuth, tests, terminal, tailer, debug, polyglotDebug, polyglotLinter, breakpoints, templates, projectIndex, bytecode, language, polyglot, polyglotProjects, managedLanguageServers, javaRefactor, workflow, dependencies, gradleEditor, dependencyCompatibility, githubActions, structuralSearch, macroStore, systemFonts, updates, httpClient, discord, vulnerabilities, deployments, downloadedJdkRoot };
 }
 
 /** The settings the Discord card is built from. */
@@ -1191,7 +1199,7 @@ function registerIpc() {
     downloadedJdkRoot,
     guard, settings, workspaceState, sessionStore, editorStates, workspace, projects, modules, runConfigurations, builds,
     git, githubAuth, tests, terminal, tailer, debug, breakpoints, templates, projectIndex, bytecode, language, javaRefactor, workflow, dependencies, systemFonts, updates,
-    httpClient, discord, vulnerabilities, deployments, polyglot, polyglotProjects, managedLanguageServers,
+    httpClient, discord, vulnerabilities, deployments, polyglot, polyglotProjects, polyglotDebug, polyglotLinter, managedLanguageServers,
   } = services;
 
   const readProjectTasks = async (root, options) => {
@@ -1529,8 +1537,10 @@ function registerIpc() {
   ipcMain.handle("project:frameworkInfo", (_event, root) => projects.frameworkInfo(root));
   ipcMain.handle("project:getSettings", async (_event, root) =>
     rememberProjectBackground(await projects.readProjectSettings(guard.assertWorkspace(root))));
+  ipcMain.handle('project:environment', async (_event, root) => {await terminal.environments.prepare(root);return terminal.environments.inspect(root);});
   ipcMain.handle("project:updateSettings", async (event, payload) => {
     const result = rememberProjectBackground(await projects.updateProjectSettings(payload.root, payload.patch));
+    if (payload.patch?.environment || Object.hasOwn(payload.patch || {}, 'jdkPath')) await polyglot.stop(payload.root);
     broadcast("project:settingsChanged", { root: payload.root, patch: payload.patch, settings: result }, event.sender);
     return result;
   });
@@ -1541,6 +1551,7 @@ function registerIpc() {
     await language.stop(root);
     await polyglot.stop(root);
     await polyglotProjects.stop(root);
+    await polyglotDebug.stop();
     builds.stop(root);
     terminal.stop(root);
     debug.stop();
@@ -1998,7 +2009,7 @@ function registerIpc() {
   ipcMain.handle("settings:update", async (event, patch) => {
     const next = await settings.update(patch);
     if ("accentColor" in patch) applicationIcons.apply(next.accentColor);
-    if ("languageServers" in patch) await polyglot.stop();
+    if ("languageServers" in patch || "customLanguages" in patch) await polyglot.stop();
     app.setAccessibilitySupportEnabled(Boolean(next.screenReaderMode));
     workspace.invalidate();
     // Every window, including the one that asked: settings are global state,
@@ -2162,12 +2173,12 @@ function registerIpc() {
     return javaStopped || otherStopped;
   });
 
-  ipcMain.handle("terminal:start", (_event, payload) => terminal.start(payload?.root ?? payload, payload?.sessionId, payload?.size));
+  ipcMain.handle("terminal:start", async (_event, payload) => {const root=payload?.root ?? payload;await terminal.environments.prepare(root);return terminal.start(root,payload?.sessionId,payload?.size);});
   ipcMain.handle("terminal:list", (_event, root) => terminal.list(guard.assertWorkspace(root)));
   ipcMain.handle("terminal:snapshot", (_event, payload) => terminal.snapshot(payload.root, payload.sessionId));
   ipcMain.handle("terminal:input", (_event, payload) => terminal.input(payload.root, payload.text, payload.sessionId));
   ipcMain.handle("terminal:resize", (_event, payload) => terminal.resize(payload.root, payload.columns, payload.rows, payload.sessionId));
-  ipcMain.handle("terminal:execute", (_event, payload) => terminal.execute(payload.root, payload.command, payload.sessionId));
+  ipcMain.handle("terminal:execute", async (_event, payload) => {await terminal.environments.prepare(payload.root);return terminal.execute(payload.root,payload.command,payload.sessionId);});
   ipcMain.handle("terminal:stop", (_event, payload) => terminal.stop(payload?.root ?? payload, payload?.sessionId));
   // A log file is followed one at a time. Choosing registers the file with the
   // guard, so a path the renderer sends afterwards is one the user picked or
@@ -2335,8 +2346,7 @@ function registerIpc() {
   ipcMain.handle("git:rebase", (_event, payload) => git.rebase(payload.root, payload.action, payload.upstream));
 
   ipcMain.handle("tests:discover", async (_event, root) => {
-    const project = await projects.detect(root);
-    return project.language && project.language !== "java" ? [] : tests.discover(root);
+    return tests.discover(root);
   });
   ipcMain.handle("tests:run", (_event, payload) => tests.run(payload.root, payload.target));
   ipcMain.handle("tests:results", (_event, root) => tests.results(root));
@@ -2344,12 +2354,46 @@ function registerIpc() {
   ipcMain.handle("tests:coverage", (_event, root) => tests.coverage(root));
   ipcMain.handle("tests:coverageResults", (_event, root) => tests.coverageResults(root));
 
-  ipcMain.handle("debug:start", (_event, payload) => debug.start(payload));
-  ipcMain.handle("debug:attach", (_event, payload) => debug.attach(payload));
-  ipcMain.handle("debug:command", (_event, payload) => debug.command(payload.command, payload.argument));
-  ipcMain.handle("debug:stop", () => debug.stop());
+  let activeDebugEngine = "java";
+  ipcMain.handle("debug:start", async (_event, payload) => {
+    const fileLanguage = payload?.file ? languageForFile(payload.file) : "";
+    const configType = String(payload?.configuration?.type || "").toLowerCase();
+    const detectedLanguage = fileLanguage
+      || (configType && !["java", "maven", "gradle", "junit", "compound"].includes(configType) ? configType : "")
+      || (await projects.detect(payload.root).catch(() => ({}))).language
+      || "java";
+    if (!detectedLanguage || detectedLanguage === "java") {
+      await polyglotDebug.stop();
+      activeDebugEngine = "java";
+      return debug.start(payload);
+    }
+    await debug.stop();
+    activeDebugEngine = "polyglot";
+    return polyglotDebug.start(payload);
+  });
+  ipcMain.handle("debug:attach", async (_event, payload) => {
+    await polyglotDebug.stop();
+    activeDebugEngine = "java";
+    return debug.attach(payload);
+  });
+  ipcMain.handle("debug:command", (_event, payload) => (
+    activeDebugEngine === "polyglot" || polyglotDebug.isActive()
+      ? polyglotDebug.command(payload.command, payload.argument)
+      : debug.command(payload.command, payload.argument)
+  ));
+  ipcMain.handle("debug:stop", async () => {
+    await Promise.allSettled([debug.stop(), polyglotDebug.stop()]);
+    activeDebugEngine = "java";
+    return true;
+  });
   ipcMain.handle("debug:listBreakpoints", (_event, root) => breakpoints.list(root));
-  ipcMain.handle("debug:saveBreakpoints", (_event, payload) => breakpoints.save(payload.root, payload.breakpoints));
+  ipcMain.handle("debug:saveBreakpoints", async (_event, payload) => {
+    const saved = await breakpoints.save(payload.root, payload.breakpoints);
+    if (polyglotDebug.isActive()) {
+      void polyglotDebug.updateBreakpoints(payload.root, saved).catch(() => undefined);
+    }
+    return saved;
+  });
   ipcMain.handle("bytecode:disassemble", (_event, payload) =>
     bytecode.disassemble(payload.root, payload.binaryName, payload.sourceFile));
   ipcMain.handle("index:load", (_event, root) => projectIndex.load(root));
@@ -2390,8 +2434,9 @@ function registerIpc() {
     return result;
   });
   ipcMain.handle("polyglot:plan", (_event, payload) => polyglotProjects.plan(payload));
-  ipcMain.handle("polyglot:execute", (_event, payload) => polyglotProjects.execute(payload));
+  ipcMain.handle("polyglot:execute", (_event, payload) => payload.action==='test'?tests.run(payload.root):polyglotProjects.execute(payload));
   ipcMain.handle("polyglot:stopRun", (_event, root) => polyglotProjects.stop(root));
+  ipcMain.handle("polyglot:lint", (_event, payload) => polyglotLinter.lint(payload));
 
   ipcMain.handle("database:find", (_event, root) => database.findDatabases(root));
   ipcMain.handle("database:schema", (_event, dbPath) => database.getSchema(dbPath));
@@ -2719,6 +2764,7 @@ app.on("before-quit", (event) => {
     services.tailer.stop();
     services.polyglotProjects.stop();
     services.debug.stop();
+    void services.polyglotDebug.stop();
     services.discord.stop();
     stopCollabGuest();
     await Promise.allSettled([

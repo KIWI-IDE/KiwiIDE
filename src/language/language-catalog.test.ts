@@ -1,5 +1,5 @@
-import { describe, expect, it } from "vitest";
-import { editorLanguageFromPath, isPolyglotLanguage, languageDisplayName, polyglotLanguages, sourceLanguage } from "./language-catalog";
+import { afterEach, describe, expect, it } from "vitest";
+import { editorLanguageFromPath, isPolyglotLanguage, languageDisplayName, polyglotLanguages, setCustomLanguages, sourceLanguage } from "./language-catalog";
 
 describe("hybrid IDE language catalogue", () => {
   it.each([
@@ -34,6 +34,8 @@ describe("hybrid IDE language catalogue", () => {
       "kotlin", "python", "rust", "php", "lua", "go", "c", "cpp", "csharp", "objective-c", "objective-cpp",
       "dart", "zig", "swift", "ruby", "elixir", "r", "scala", "shell", "powershell", "perl", "gdscript",
       "sql", "terraform", "assembly", "autohotkey", "odin",
+      "haskell", "ocaml", "fsharp", "clojure", "erlang", "nim", "julia", "v", "gleam", "solidity", "nix",
+      "groovy", "yaml", "dockerfile", "toml", "vue", "svelte",
     ]);
     for (const { id } of polyglotLanguages) {
       expect(isPolyglotLanguage(id)).toBe(true);
@@ -44,7 +46,43 @@ describe("hybrid IDE language catalogue", () => {
     expect(isPolyglotLanguage("java")).toBe(false);
     expect(isPolyglotLanguage("html")).toBe(false);
     expect(isPolyglotLanguage("css")).toBe(false);
+    expect(isPolyglotLanguage("vue")).toBe(true);
+    expect(isPolyglotLanguage("svelte")).toBe(true);
     expect(isPolyglotLanguage("javascript")).toBe(true);
     expect(isPolyglotLanguage("typescript")).toBe(true);
+  });
+
+  describe("dynamic custom language registry", () => {
+    afterEach(() => {
+      setCustomLanguages([]);
+    });
+
+    it("recognizes new built-in languages and user-defined custom languages dynamically", () => {
+      expect(editorLanguageFromPath("Main.hs")).toBe("haskell");
+      expect(editorLanguageFromPath("Program.fs")).toBe("fsharp");
+      expect(editorLanguageFromPath("core.clj")).toBe("clojure");
+      expect(editorLanguageFromPath("contract.sol")).toBe("solidity");
+      expect(editorLanguageFromPath("flake.nix")).toBe("nix");
+      expect(editorLanguageFromPath("App.vue")).toBe("vue");
+      expect(editorLanguageFromPath("App.svelte")).toBe("svelte");
+
+      setCustomLanguages([
+        {
+          id: "mydsl",
+          name: "MyDSL",
+          extensions: ["dsl", ".mdsl"],
+          filenames: ["Dslfile"],
+          keywords: ["fn", "let", "return"],
+          syntaxProfile: "c-like",
+          lspCommand: "mydsl-lsp",
+        },
+      ]);
+
+      expect(editorLanguageFromPath("src/app.dsl")).toBe("mydsl");
+      expect(editorLanguageFromPath("Dslfile")).toBe("mydsl");
+      expect(languageDisplayName("mydsl")).toBe("MyDSL");
+      expect(isPolyglotLanguage("mydsl")).toBe(true);
+      expect(sourceLanguage("mydsl")?.keywords).toEqual(["fn", "let", "return"]);
+    });
   });
 });

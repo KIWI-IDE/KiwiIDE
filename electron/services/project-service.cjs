@@ -4,6 +4,7 @@ const path = require("node:path");
 const { spawnCapture } = require("./process-utils.cjs");
 const { listDownloadedJdks } = require("./jdk-download-service.cjs");
 const { PolyglotProjectService, detectPolyglotProject } = require("./polyglot-project-service.cjs");
+const { normalizeEnvironment, normalizeTestRunner } = require("./project-environment.cjs");
 
 /**
  * The words Java will not let a name be.
@@ -57,6 +58,8 @@ const SUPPORTED_LANGUAGE_LEVEL = new RegExp(`^(?:${JAVA_LANGUAGE_LEVELS.join("|"
 const CURRENT_PROJECT_SETTINGS_VERSION = 2;
 
 const projectDefaults = {
+  environment: { tools: {}, variables: {}, versions: {} },
+  testRunner: {command:'',args:[],format:'aggregate'},
   jdkPath: "",
   languageLevel: "21",
   encoding: "UTF-8",
@@ -90,6 +93,8 @@ function migrateProjectSettings(value) {
   return {
     ...projectDefaults,
     ...allowed,
+    environment: normalizeEnvironment(allowed.environment),
+    testRunner: normalizeTestRunner(allowed.testRunner),
     jdkPath: String(allowed.jdkPath || ""),
     languageLevel: SUPPORTED_LANGUAGE_LEVEL.test(languageLevel) ? languageLevel : "21",
     encoding: String(allowed.encoding || "UTF-8"),
@@ -198,6 +203,8 @@ class ProjectService {
       const jdk = await this.detectJdk("", String(allowed.jdkPath));
       if (!jdk.available) throw new Error("Das ausgewählte Project SDK ist kein gültiges JDK.");
     }
+    if (allowed.environment) allowed.environment = normalizeEnvironment(allowed.environment);
+    if (allowed.testRunner) allowed.testRunner = normalizeTestRunner(allowed.testRunner);
     if (allowed.languageLevel && !SUPPORTED_LANGUAGE_LEVEL.test(String(allowed.languageLevel))) {
       throw new Error("Nicht unterstütztes Java Language Level.");
     }

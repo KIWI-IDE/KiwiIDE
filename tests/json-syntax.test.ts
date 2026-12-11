@@ -18,4 +18,9 @@ describe("JSON syntax check", () => {
     expect(findCodeSyntaxProblems("java", "class Test {\n").length).toBeGreaterThan(0);
     expect(findCodeSyntaxProblems("json", "{ bad: true }").length).toBeGreaterThan(0);
   });
+
+  it("warns about duplicate keys in valid JSON objects", () => {
+    const problems = findJsonSyntaxProblems('{\n  "name": "a",\n  "nested": { "k": 1 },\n  "name": "b"\n}');
+    expect(problems.some((p) => p.kind === "duplicate-key" && p.severity === "warning")).toBe(true);
+  });
 });

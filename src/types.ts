@@ -305,10 +305,48 @@ export interface TerminalWindowState {
   open: boolean;
 }
 
-export type ProjectLanguage = "java" | "kotlin" | "python" | "rust" | "php" | "lua" | "go" | "c" | "cpp" | "csharp" | "objective-c" | "objective-cpp" | "typescript" | "javascript" | "node" | "dart" | "zig" | "swift" | "ruby" | "elixir" | "r" | "scala" | "shell" | "powershell" | "perl" | "gdscript" | "sql" | "terraform" | "assembly" | "autohotkey" | "odin";
+export type BuiltinProjectLanguage = "java" | "kotlin" | "python" | "rust" | "php" | "lua" | "go" | "c" | "cpp" | "csharp" | "objective-c" | "objective-cpp" | "typescript" | "javascript" | "node" | "dart" | "zig" | "swift" | "ruby" | "elixir" | "r" | "scala" | "shell" | "powershell" | "perl" | "gdscript" | "sql" | "terraform" | "assembly" | "autohotkey" | "odin" | "haskell" | "ocaml" | "fsharp" | "clojure" | "erlang" | "nim" | "julia" | "v" | "gleam" | "solidity" | "nix" | "groovy";
+export type ProjectLanguage = BuiltinProjectLanguage | (string & {});
+
+export interface CustomLanguageSnippet {
+  label: string;
+  insertText: string;
+  detail: string;
+}
+
+export interface CustomLanguageDefinition {
+  id: string;
+  name: string;
+  extensions: string[];
+  filenames?: string[];
+  syntaxProfile?: string;
+  lineComment?: string;
+  blockComment?: [string, string];
+  nestedBlockComments?: boolean;
+  keywords?: string[];
+  builtins?: string[];
+  snippets?: CustomLanguageSnippet[];
+  sampleCode?: string;
+  languageServer?: {
+    enabled?: boolean;
+    command: string;
+    args?: string[];
+    docsUrl?: string;
+    installHint?: string;
+  };
+  lspEnabled?: boolean;
+  lspCommand?: string;
+  lspArgs?: string[];
+  runCommand?: string;
+  runArgs?: string[];
+  buildCommand?: string;
+  buildArgs?: string[];
+  testCommand?: string;
+  testArgs?: string[];
+}
 
 export interface ProjectInfo {
-  type: "Java" | "Maven" | "Gradle" | "Kotlin" | "Python" | "Rust" | "PHP" | "Lua" | "Go" | "C" | "C++" | "C#" | "Objective-C" | "Objective-C++" | "TypeScript" | "JavaScript" | "Node.js" | "Dart" | "Flutter" | "Zig" | "Swift" | "Ruby" | "Elixir" | "R" | "Scala" | "Shell" | "PowerShell" | "Perl" | "GDScript" | "SQL" | "Terraform" | "Assembly" | "AutoHotkey" | "Odin";
+  type: "Java" | "Maven" | "Gradle" | "Kotlin" | "Python" | "Rust" | "PHP" | "Lua" | "Go" | "C" | "C++" | "C#" | "Objective-C" | "Objective-C++" | "TypeScript" | "JavaScript" | "Node.js" | "Dart" | "Flutter" | "Zig" | "Swift" | "Ruby" | "Elixir" | "R" | "Scala" | "Shell" | "PowerShell" | "Perl" | "GDScript" | "SQL" | "Terraform" | "Assembly" | "AutoHotkey" | "Odin" | "Haskell" | "OCaml" | "F#" | "Clojure" | "Erlang" | "Nim" | "Julia" | "V" | "Gleam" | "Solidity" | "Nix" | "Groovy" | (string & {});
   language?: ProjectLanguage;
   buildFile: string | null;
   javaVersion: string;
@@ -333,7 +371,15 @@ export interface ProjectInfo {
   projectSettings?: ProjectSettings;
 }
 
+export interface ProjectEnvironment {
+  tools: Record<string, string>;
+  variables: Record<string, string>;
+  versions: Record<string, string>;
+}
+
 export interface ProjectSettings {
+  testRunner?: {command:string;args:string[];format:'aggregate'|'junit'};
+  environment?: ProjectEnvironment;
   jdkPath: string;
   languageLevel: string;
   encoding: string;
@@ -672,6 +718,7 @@ export interface GitPullRequest {
 }
 
 export interface TestMethod {
+  line?: number;
   id: string;
   name: string;
   displayName?: string;
@@ -681,6 +728,8 @@ export interface TestMethod {
 }
 
 export interface TestSuite {
+  language?: string;
+  framework?: string;
   id: string;
   name: string;
   packageName: string;
@@ -699,6 +748,9 @@ export interface TestSuite {
 }
 
 export interface TestReport {
+  target?: string;
+  language?: string;
+  framework?: string;
   name: string;
   moduleId?: string;
   tests: number;
@@ -713,6 +765,9 @@ export interface TestReport {
     status: "passed" | "failed" | "skipped";
     message: string;
     details: string;
+    target?: string;
+    file?: string;
+    line?: number;
   }>;
 }
 
@@ -894,6 +949,7 @@ export interface DebugStackFrame {
   className: string;
   methodName: string;
   sourceName: string;
+  path?: string;
   line: number;
 }
 
@@ -914,6 +970,7 @@ export interface JdkInstallRoot {
 
 export interface IdeSettings {
   languageServers: Record<string, LanguageServerConfiguration>;
+  customLanguages?: CustomLanguageDefinition[];
   schemaVersion: number;
   jdkPath: string;
   /** Folder downloads land in; empty means Kiwi's own under the profile. */
@@ -1497,6 +1554,8 @@ export interface LanguageServerStatus {
   capabilities?: any;
   docsUrl?: string;
   installHint?: string;
+  npmPackage?: string;
+  custom?: boolean;
 }
 
 export interface KiwiApi {
@@ -1507,8 +1566,8 @@ export interface KiwiApi {
   };
   polyglot: {
     status(root?: string): Promise<LanguageServerStatus[]>;
-    open(payload: { root: string; file: string; text: string; languageId: string }): Promise<{ available: boolean; status: string; reason?: string; capabilities?: any }>;
-    change(payload: { root: string; file: string; text: string; languageId?: string }): Promise<boolean>;
+    open(payload: { root: string; file: string; text: string; languageId: string; modelVersion?:number }): Promise<{ available: boolean; status: string; reason?: string; capabilities?: any }>;
+    change(payload: { root: string; file: string; text: string; languageId?: string; modelVersion?:number }): Promise<boolean>;
     save(payload: { root: string; file: string; text: string; languageId?: string }): Promise<boolean>;
     close(payload: { root: string; file: string; languageId?: string }): Promise<boolean>;
     request(payload: { root: string; file: string; languageId: string; method: string; params: any; requestId?: string }): Promise<any>;
@@ -1519,7 +1578,8 @@ export interface KiwiApi {
     plan(payload: { root: string; file?: string; action: string; language?: ProjectLanguage }): Promise<any>;
     execute(payload: { root: string; file?: string; action: string; language?: ProjectLanguage }): Promise<{ started: boolean; root: string; language: ProjectLanguage; action: string; command?: string; operationId?: string }>;
     stopRun(root?: string): Promise<boolean>;
-    onDiagnostics(callback: (payload: { root: string; languageId: string; uri: string; diagnostics: any[]; version?: number }) => void): () => void;
+    lint(payload: { root: string; file: string; language: string }): Promise<{ tool: string; available: boolean; diagnostics: Array<{ path: string; line: number; column: number; endLine?: number; endColumn?: number; severity: "error" | "warning" | "info"; source: string; code?: string; message: string }> }>;
+    onDiagnostics(callback: (payload: { root: string; languageId: string; uri: string; diagnostics: any[]; version?: number; modelVersion?:number; analysisState?:string }) => void): () => void;
     onStatus(callback: (payload: { root: string; languageId: string; status: string; available: boolean; reason?: string; capabilities?: any }) => void): () => void;
     onLog(callback: (payload: { root?: string; languageId?: string; text: string }) => void): () => void;
     onOutput(callback: (payload: { root: string; text: string; stream: string; operationId?: string }) => void): () => void;
@@ -1614,6 +1674,7 @@ export interface KiwiApi {
       symbols: Array<{ kind: "endpoint" | "bean" | "property" | "fxml" | "entity" | "repository"; name: string; detail: string; path: string; line: number; targetPath?: string }>;
     }>;
     getSettings(root: string): Promise<ProjectSettings>;
+    environment(root: string): Promise<{root:string;tools:Array<{name:string;path:string;available:boolean;selected:boolean}>;versions:Record<string,string>;virtualEnvironment:string;variableNames:string[]}>;
     updateSettings(root: string, patch: Partial<ProjectSettings>): Promise<ProjectSettings>;
     repair(root: string): Promise<{
       repaired: boolean;
@@ -1839,7 +1900,7 @@ export interface KiwiApi {
   };
   tests: {
     discover(root: string): Promise<TestSuite[]>;
-    run(root: string, target?: string): Promise<unknown>;
+    run(root: string, target?: string | string[]): Promise<unknown>;
     results(root: string): Promise<TestReport[]>;
     history(root: string): Promise<{ runs: TestHistoryRun[]; flaky: FlakyTest[] }>;
     coverage(root: string): Promise<{ command: string; operationId?: string }>;
@@ -2042,7 +2103,7 @@ export interface KiwiApi {
     listBreakpoints(root: string): Promise<DebugBreakpoint[]>;
     saveBreakpoints(root: string, breakpoints: DebugBreakpoint[]): Promise<DebugBreakpoint[]>;
     onOutput(callback: (payload: { text: string; stream?: string }) => void): () => void;
-    onState(callback: (payload: { status: string; engine?: string; reason?: string; threadId?: number; className?: string; line?: number; code?: number }) => void): () => void;
+    onState(callback: (payload: { status: string; engine?: string; reason?: string; threadId?: number; className?: string; path?: string; line?: number; code?: number }) => void): () => void;
     onVariables(callback: (payload: { scope: string; variables: DebugVariable[] }) => void): () => void;
     onStack(callback: (payload: { threadId: number; frames: DebugStackFrame[] }) => void): () => void;
     onThreads(callback: (payload: { threads: DebugThread[] }) => void): () => void;

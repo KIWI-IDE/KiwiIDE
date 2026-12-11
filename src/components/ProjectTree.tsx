@@ -138,9 +138,76 @@ export function FileTypeIcon({ name, javaKind, size = 15 }: { name: string; java
     );
   }
   const language = editorLanguageFromPath(name);
+  const badge = LANGUAGE_BADGES[language];
+  if (badge) {
+    return (
+      <span
+        className="file-glyph"
+        style={{
+          display: "inline-flex",
+          alignItems: "center",
+          justifyContent: "center",
+          width: size,
+          height: size,
+          fontSize: Math.max(7, size - (badge.label.length > 2 ? 8 : 7)),
+          fontWeight: 800,
+          color: badge.color,
+          lineHeight: 1,
+        }}
+        title={languageDisplayName(language)}
+        aria-label={languageDisplayName(language)}
+      >
+        {badge.label}
+      </span>
+    );
+  }
   if (isPolyglotLanguage(language)) return <FileCode2 size={size} aria-label={languageDisplayName(language)} style={{ color: "var(--accent)" }} />;
   return <File size={size} className="file-default" />;
 }
+
+const LANGUAGE_BADGES: Record<string, { label: string; color: string }> = {
+  python: { label: "Py", color: "#3776ab" },
+  rust: { label: "Rs", color: "#dea584" },
+  go: { label: "Go", color: "#00add8" },
+  kotlin: { label: "Kt", color: "#a97bff" },
+  php: { label: "PHP", color: "#8993be" },
+  c: { label: "C", color: "#5c9ce6" },
+  cpp: { label: "C++", color: "#659ad2" },
+  "objective-c": { label: "m", color: "#438eff" },
+  "objective-cpp": { label: "mm", color: "#659ad2" },
+  csharp: { label: "C#", color: "#68b86b" },
+  lua: { label: "Lua", color: "#6fa8dc" },
+  dart: { label: "Dt", color: "#40c4ff" },
+  zig: { label: "Zig", color: "#f7a41d" },
+  swift: { label: "Sw", color: "#f05138" },
+  ruby: { label: "Rb", color: "#cc342d" },
+  elixir: { label: "Ex", color: "#9b59b6" },
+  scala: { label: "Sc", color: "#de3423" },
+  shell: { label: "Sh", color: "#89e051" },
+  powershell: { label: "PS", color: "#5391fe" },
+  perl: { label: "Pl", color: "#39457e" },
+  gdscript: { label: "GD", color: "#478cbf" },
+  sql: { label: "SQL", color: "#e38c00" },
+  terraform: { label: "TF", color: "#844fba" },
+  odin: { label: "Od", color: "#3882d2" },
+  haskell: { label: "Hs", color: "#9d7ed8" },
+  ocaml: { label: "Ml", color: "#ee6a1a" },
+  fsharp: { label: "F#", color: "#378bba" },
+  clojure: { label: "Clj", color: "#63b132" },
+  erlang: { label: "Erl", color: "#a90533" },
+  nim: { label: "Nim", color: "#ffe953" },
+  julia: { label: "Jl", color: "#9558b2" },
+  v: { label: "V", color: "#5d87bf" },
+  gleam: { label: "Glm", color: "#ffaff3" },
+  solidity: { label: "Sol", color: "#8c8c8c" },
+  nix: { label: "Nix", color: "#7ebae4" },
+  groovy: { label: "Grv", color: "#4298b8" },
+  toml: { label: "TML", color: "#9c4221" },
+  yaml: { label: "YML", color: "#cb171e" },
+  dockerfile: { label: "Dkr", color: "#2496ed" },
+  vue: { label: "Vue", color: "#42b883" },
+  svelte: { label: "Svt", color: "#ff3e00" },
+};
 
 export function TreeItemRow({
   node,
