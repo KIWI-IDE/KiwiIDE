@@ -330,4 +330,31 @@ describe("polyglot model lifecycle", () => {
     expect(cached.suggestions.map((item: any) => item.label)).toContain("priority_value");
     expect(cached.incomplete).toBe(false);
   });
+
+  it("includes leading $ in PHP replacement range so $var does not insert $$var", async () => {
+    const phpSource = "<?php\n$username = 'kiwi';\n$us";
+    const h = harness(phpSource);
+    h.model.getLanguageId = () => "php";
+    h.model.uri = { scheme: "file", fsPath: "C:\\project\\index.php", toString: () => "file:///C:/project/index.php" };
+    h.model.getWordUntilPosition = () => ({ word: "us", startColumn: 2, endColumn: 4 });
+    h.model.getLineContent = () => "$us";
+    h.api.polyglot.open.mockResolvedValue({ available: false, status: "missing" });
+    const customComps = new Map<string, any>();
+    const origReg = h.monaco.languages.registerCompletionItemProvider;
+    h.monaco.languages.registerCompletionItemProvider = (id: string, provider: any) => {
+      customComps.set(id, provider);
+      return origReg(id, provider);
+    };
+    controllers.push(h.install());
+    const result = await customComps.get("php").provideCompletionItems(
+      h.model,
+      { lineNumber: 3, column: 4 },
+      { triggerKind: 0 },
+      h.token,
+    );
+    const suggestion = result.suggestions.find((item: any) => item.label === "$username");
+    expect(suggestion).toBeTruthy();
+    expect(suggestion.range.startColumn).toBe(1);
+    expect(suggestion.insertText).toBe("$username");
+  });
 });

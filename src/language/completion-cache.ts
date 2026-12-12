@@ -16,6 +16,10 @@ export interface CompletionCacheEntry<T = unknown> {
   prefix: string;
   /** How many lines the file had, so an edit above the caret is noticed. */
   lineCount: number;
+  /** Optional buffer version when remembered, used for exact same-edit cache hits. */
+  versionId?: number;
+  /** Optional completion intent ("basic" | "smart" | "broaden"). */
+  intent?: string;
   /** When it was remembered. */
   at: number;
   items: T;
@@ -46,6 +50,8 @@ export function isCacheEntryUsable(
     column: number;
     prefix: string;
     lineCount: number;
+    versionId?: number;
+    intent?: string;
     at: number;
   },
 ): boolean {
@@ -54,6 +60,8 @@ export function isCacheEntryUsable(
   if (entry.line !== now.line) return false;
   // An edit anywhere above moves every line the answer's edits point at.
   if (entry.lineCount !== now.lineCount) return false;
+  if (entry.versionId !== undefined && now.versionId !== undefined && entry.versionId !== now.versionId) return false;
+  if (entry.intent !== undefined && now.intent !== undefined && entry.intent !== now.intent) return false;
   if (now.at - entry.at > COMPLETION_CACHE_MAX_AGE_MS) return false;
   // Still the same word, just further along it — or exactly where it was.
   if (now.column < entry.column) return false;

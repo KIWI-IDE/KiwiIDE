@@ -37,6 +37,7 @@ import {
   completionLabel,
   dedupeAndRankCompletions,
   improveArgumentDefaults,
+  narrowCommitCharacters,
   parameterTypesFromSignature,
   javaTemplates,
   type CompletionIntent,
@@ -44,6 +45,7 @@ import {
 } from "./completion-controller";
 import {
   completeNewExpression,
+  degradedJavaCompletions,
   memberAccessReceiver,
   genericArity,
   localMemberCompletions,
@@ -51,10 +53,13 @@ import {
   parseJavaMembers,
 } from "./java-completion";
 
+export { narrowCommitCharacters };
+
 type MonacoApi = typeof import("monaco-editor");
 
 export interface JavaLanguageController extends Monaco.IDisposable {
   setCompletionIntent(intent: CompletionIntent): CompletionIntent;
+  setDefaultCompletionIntent(intent: CompletionIntent): CompletionIntent;
   organizeImports(model: Monaco.editor.ITextModel): Promise<string[]>;
   /** Hands over the legend from the server's initialize result. */
   setSemanticTokenLegend(legend: SemanticTokenLegend | null): void;
@@ -146,7 +151,50 @@ type LspCompletionItem = {
  * same list. A tenth of a second is about the point at which a list stops
  * feeling like it appeared and starts feeling like it was fetched.
  */
-const FIRST_PAINT_BUDGET_MS = 140;
+const FIRST_PAINT_BUDGET_MS = 260;
+
+/**
+ * How long a completion triggered by a member-access character (such as `.`)
+ * waits so the first popup arrives populated instead of hiding on an empty array.
+ */
+const DOT_TRIGGER_BUDGET_MS = 1_400;
+
+/** Time budget allocated to parallel signatureHelp lookup during smart completion. */
+const SMART_SIGNATURE_BUDGET_MS = 180;
+
+/**
+ * True only when the expression before the caret is currently inside an unclosed
+ * argument list `foo(...`, ignoring balanced `()` pairs and literals.
+ */
+function insideCallArguments(snippetBeforeCursor: string): boolean {
+  let depth = 0;
+  let inSingle = false;
+  let inDouble = false;
+  let escaped = false;
+  for (let index = 0; index < snippetBeforeCursor.length; index += 1) {
+    const ch = snippetBeforeCursor[index];
+    if (escaped) {
+      escaped = false;
+      continue;
+    }
+    if ((inSingle || inDouble) && ch === "\\") {
+      escaped = true;
+      continue;
+    }
+    if (!inDouble && ch === "'") {
+      inSingle = !inSingle;
+      continue;
+    }
+    if (!inSingle && ch === '"') {
+      inDouble = !inDouble;
+      continue;
+    }
+    if (inSingle || inDouble) continue;
+    if (ch === "(") depth += 1;
+    else if (ch === ")" && depth > 0) depth -= 1;
+  }
+  return depth > 0;
+}
 
 /** Returned by withBudget when the promise did not arrive in time. */
 const TOO_SLOW = Symbol("zu langsam");
@@ -183,7 +231,7 @@ function withBudget<T>(promise: Promise<T>, milliseconds: number): Promise<T | t
  * nothing is going to happen — and past it the list appears anyway, with
  * whatever the buffer knows, and fills in when the server answers.
  */
-const MANUAL_BUDGET_MS = 500;
+const MANUAL_BUDGET_MS = 900;
 
 /**
  * How often a manual completion asks again while the index is still building,
@@ -277,16 +325,9 @@ function nonEmpty(value: unknown) {
  * propose for an item would accept it in places where the server knows that
  * makes no sense.
  */
-export function narrowCommitCharacters(
-  proposed: string[] | undefined,
-  allowed: string,
-): string[] | undefined {
-  if (!proposed?.length) return undefined;
-  const wanted = new Set(String(allowed ?? "").split(""));
-  if (!wanted.size) return [];
-  const kept = proposed.filter((character) => wanted.has(character));
-  return kept.length ? kept : [];
-}
+/**
+ * Reuses `narrowCommitCharacters` from `completion-controller`.
+ */
 
 /**
  * The range used when a suggestion carries no edit of its own.
@@ -559,6 +600,8 @@ export function installJavaLanguageProviders(
     column: number;
     prefix: string;
     lineCount: number;
+    versionId?: number;
+    intent?: string;
     at: number;
   }) => {
     completionCache.delete(key);
@@ -679,7 +722,7 @@ export function installJavaLanguageProviders(
     requestId: number,
   ) => {
     if (!completionGate.isCurrent(requestId)) return;
-    const editor = monaco.editor.getEditors().find((candidate) => candidate.getModel() === model);
+    const editor = monaco.editor.getEditors?.()?.find((candidate) => candidate.getModel() === model);
     const at = editor?.getPosition();
     if (!editor || !at) return;
     if (at.lineNumber !== cursor.lineNumber || at.column !== cursor.column) return;
@@ -801,46 +844,90 @@ export function installJavaLanguageProviders(
         void api.language.cancel(record.requestId).catch(() => false);
       }
 
+      const cacheContext = {
+        uri: model.uri.toString(),
+        line: cursor.lineNumber,
+        column: cursor.column,
+        prefix: lineBeforeCursor,
+        lineCount: model.getLineCount(),
+        versionId: model.getVersionId(),
+        intent: completionRequest.intent,
+        at: Date.now(),
+      };
+      const recentExpressionContext = typeof model.getValueInRange === "function"
+        ? model.getValueInRange({
+            startLineNumber: Math.max(1, cursor.lineNumber - 8),
+            startColumn: 1,
+            endLineNumber: cursor.lineNumber,
+            endColumn: cursor.column,
+          })
+        : lineBeforeCursor;
+      const shouldAskSignatureHelp = completionRequest.intent === "smart" && insideCallArguments(recentExpressionContext);
+
       let result: any = null;
       let usedCache = false;
       let complete = true;
+      let signatureHelpPromise: Promise<any> | null = null;
+      let returnedIncomplete = false;
+      const cancelSub = typeof cancellationToken.onCancellationRequested === "function"
+        ? cancellationToken.onCancellationRequested(() => {
+            if (returnedIncomplete) return;
+            const active = pendingCompletions.get(cacheKey);
+            if (active) {
+              pendingCompletions.delete(cacheKey);
+              void api.language.cancel(active.requestId).catch(() => false);
+            }
+          })
+        : null;
       try {
-        // The first answer must not wait on the server. Whatever the buffer
-        // itself can offer is ready now, and a list that appears in a tenth of
-        // a second and grows is worth more than a complete one that arrives
-        // after the next keystroke.
-        // Asked for by hand, the wait is worth more: somebody who pressed
-        // Ctrl+Space wants the answer, not the half of it the buffer knows.
-        // Typing has the shorter budget because another keystroke is never far
-        // away and a list that lags behind the caret is worse than a partial one.
-        const budget = triggerKind === 1 ? MANUAL_BUDGET_MS : FIRST_PAINT_BUDGET_MS;
-        const pending = askServer();
-        const cacheContext = {
-          uri: model.uri.toString(),
-          line: cursor.lineNumber,
-          column: cursor.column,
-          prefix: lineBeforeCursor,
-          lineCount: model.getLineCount(),
-          at: Date.now(),
-        };
-        result = await withBudget(pending, budget);
-        if (result === TOO_SLOW) {
-          result = null;
-          complete = false;
-          // An incomplete list only brings Monaco back when more is typed, and
-          // somebody who pressed Ctrl+Space may well type nothing at all. So
-          // the widget is asked again once the answer actually arrives — which
-          // is what puts the server's results into the list already on screen.
-          void pending.then(
-            (late) => {
-              if (!late) return;
-              rememberCompletionResult(cacheKey, late, cacheContext);
-              retriggerSuggest(model, cursor, completionRequest.id);
-            },
-            () => undefined,
-          );
-        } else if (result) {
-          rememberCompletionResult(cacheKey, result, cacheContext);
+        const exactCached = completionCache.get(cacheKey);
+        const exactHit = Boolean(
+          exactCached
+          && exactCached.versionId !== undefined
+          && exactCached.versionId === cacheContext.versionId
+          && exactCached.lineCount === cacheContext.lineCount
+          && exactCached.intent === cacheContext.intent
+          && isCacheEntryUsable(exactCached, cacheContext),
+        );
+        if (exactHit) {
+          result = exactCached?.items ?? null;
+        } else {
+          // Wait generously on member-access triggers (e.g. `.`) so the suggest
+          // popup opens with real server results rather than closing on `[]`.
+          const hasDotTrigger = triggerKind === 2 || Boolean(usageReceiver);
+          const budget = hasDotTrigger
+            ? DOT_TRIGGER_BUDGET_MS
+            : completionRequest.manual
+              ? MANUAL_BUDGET_MS
+              : FIRST_PAINT_BUDGET_MS;
+          const pending = askServer();
+          if (shouldAskSignatureHelp) {
+            signatureHelpPromise = (async () => {
+              await syncDocument(model);
+              return optionalRequest(model, "textDocument/signatureHelp", {
+                position: position(cursor),
+                context: { triggerKind: 1, isRetrigger: false },
+              });
+            })().catch(() => null);
+          }
+          result = await withBudget(pending, budget);
+          if (result === TOO_SLOW) {
+            result = null;
+            complete = false;
+            returnedIncomplete = true;
+            // Re-trigger once the in-flight server answer arrives and lands in
+            // completionCache so the next provideCompletionItems reuses it without a duplicate request.
+            void pending.then(
+              (late) => {
+                if (!late) return;
+                rememberCompletionResult(cacheKey, late, cacheContext);
+                retriggerSuggest(model, cursor, completionRequest.id);
+              },
+              () => undefined,
+            );
+          } else if (result) {
+            rememberCompletionResult(cacheKey, result, cacheContext);
+          }
         }
         if (!result) {
           const remembered = completionCache.get(cacheKey) || findUsableCachedCompletion(completionCache, cacheContext);
@@ -850,22 +937,13 @@ export function installJavaLanguageProviders(
           }
         }
       } catch {
-        // Reached now. This used to sit behind a helper that turned every
-        // failure into null, so the remembered answer below was unreachable
-        // and a server that errored simply showed nothing.
-        const cacheContext = {
-          uri: model.uri.toString(),
-          line: cursor.lineNumber,
-          column: cursor.column,
-          prefix: lineBeforeCursor,
-          lineCount: model.getLineCount(),
-          at: Date.now(),
-        };
         const remembered = completionCache.get(cacheKey) || findUsableCachedCompletion(completionCache, cacheContext);
         if (isCacheEntryUsable(remembered, cacheContext)) {
           result = remembered?.items ?? null;
           usedCache = true;
         }
+      } finally {
+        cancelSub?.dispose();
       }
       if (cancellationToken.isCancellationRequested || !completionGate.isCurrent(completionRequest.id)) {
         return { suggestions: [] };
@@ -1045,11 +1123,14 @@ export function installJavaLanguageProviders(
         line: cursor.lineNumber,
         members: readMembers(model),
       });
-      if (completionRequest.intent === "smart") {
-        const signature = await optionalRequest(model, "textDocument/signatureHelp", {
+      if (shouldAskSignatureHelp) {
+        const sigPromise = signatureHelpPromise || optionalRequest(model, "textDocument/signatureHelp", {
           position: position(cursor),
           context: { triggerKind: 1, isRetrigger: false },
         }).catch(() => null);
+        const signature = await withBudget(sigPromise, SMART_SIGNATURE_BUDGET_MS)
+          .then((value) => (value === TOO_SLOW ? null : value))
+          .catch(() => null);
         const [parameter, ...overloads] = parameterTypesFromSignature(signature);
         // The server resolved the call, so where it answers it is believed
         // over anything read out of the buffer here. Every applicable overload
@@ -1121,6 +1202,40 @@ export function installJavaLanguageProviders(
               insertTextRules: monaco.languages.CompletionItemInsertTextRule.InsertAsSnippet,
               range: wordRange,
               filterText: completion.label.replace(/\(.*$/, ""),
+              source: "live",
+            });
+          }
+        }
+        if (!jdtSuggestions.length) {
+          const seenLocal = new Set(localSuggestions.map((item) => completionLabel(item).replace(/\(.*$/, "")));
+          for (const fallback of degradedJavaCompletions(model.getValue(), {
+            line: cursor.lineNumber,
+            receiver: usageReceiver,
+          })) {
+            const bare = fallback.label.replace(/\(.*$/, "");
+            if (alreadyProposed.has(bare) || seenLocal.has(bare)) continue;
+            seenLocal.add(bare);
+            const fallbackKind = fallback.kind === "method"
+              ? monaco.languages.CompletionItemKind.Method
+              : fallback.kind === "field"
+                ? monaco.languages.CompletionItemKind.Field
+                : fallback.kind === "variable"
+                  ? monaco.languages.CompletionItemKind.Variable
+                  : fallback.kind === "interface"
+                    ? monaco.languages.CompletionItemKind.Interface
+                    : fallback.kind === "keyword"
+                      ? monaco.languages.CompletionItemKind.Keyword
+                      : monaco.languages.CompletionItemKind.Class;
+            localSuggestions.push({
+              label: fallback.label,
+              kind: fallbackKind,
+              detail: fallback.detail,
+              insertText: fallback.insertText,
+              insertTextRules: fallback.insertText.includes("${")
+                ? monaco.languages.CompletionItemInsertTextRule.InsertAsSnippet
+                : undefined,
+              range: wordRange,
+              filterText: bare,
               source: "live",
             });
           }
@@ -1527,6 +1642,7 @@ export function installJavaLanguageProviders(
 
   return {
     setCompletionIntent: (intent) => completionGate.setIntent(intent),
+    setDefaultCompletionIntent: (intent) => completionGate.setDefaultIntent(intent),
     setSemanticTokenLegend: (legend) => {
       semanticLegend = legend;
     },

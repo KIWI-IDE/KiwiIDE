@@ -815,3 +815,264 @@ export function localMemberCompletions(
   }
   return completions;
 }
+
+const JAVA_DEGRADED_TYPES: ReadonlyArray<{ name: string; detail: string; kind: "class" | "interface" }> = [
+  { name: "String", detail: "java.lang", kind: "class" },
+  { name: "StringBuilder", detail: "java.lang", kind: "class" },
+  { name: "System", detail: "java.lang", kind: "class" },
+  { name: "Object", detail: "java.lang", kind: "class" },
+  { name: "Integer", detail: "java.lang", kind: "class" },
+  { name: "Long", detail: "java.lang", kind: "class" },
+  { name: "Double", detail: "java.lang", kind: "class" },
+  { name: "Boolean", detail: "java.lang", kind: "class" },
+  { name: "Math", detail: "java.lang", kind: "class" },
+  { name: "Objects", detail: "java.util", kind: "class" },
+  { name: "Optional", detail: "java.util", kind: "class" },
+  { name: "List", detail: "java.util", kind: "interface" },
+  { name: "ArrayList", detail: "java.util", kind: "class" },
+  { name: "Map", detail: "java.util", kind: "interface" },
+  { name: "HashMap", detail: "java.util", kind: "class" },
+  { name: "Set", detail: "java.util", kind: "interface" },
+  { name: "HashSet", detail: "java.util", kind: "class" },
+  { name: "Collections", detail: "java.util", kind: "class" },
+  { name: "Arrays", detail: "java.util", kind: "class" },
+  { name: "Collectors", detail: "java.util.stream", kind: "class" },
+  { name: "Stream", detail: "java.util.stream", kind: "interface" },
+  { name: "Duration", detail: "java.time", kind: "class" },
+  { name: "Instant", detail: "java.time", kind: "class" },
+  { name: "CompletableFuture", detail: "java.util.concurrent", kind: "class" },
+  { name: "Exception", detail: "java.lang", kind: "class" },
+  { name: "RuntimeException", detail: "java.lang", kind: "class" },
+  { name: "IllegalArgumentException", detail: "java.lang", kind: "class" },
+  { name: "IllegalStateException", detail: "java.lang", kind: "class" },
+];
+
+const JAVA_DEGRADED_KEYWORDS: readonly string[] = [
+  "return", "new", "if", "else", "for", "while", "switch", "case", "default",
+  "try", "catch", "finally", "throw", "throws", "public", "private", "protected",
+  "static", "final", "void", "boolean", "int", "long", "double", "float", "char",
+  "byte", "short", "var", "true", "false", "null", "this", "super", "class",
+  "interface", "record", "enum", "extends", "implements", "import", "package",
+  "instanceof", "break", "continue",
+];
+
+const KNOWN_JAVA_TYPE_MEMBERS: Record<string, ReadonlyArray<{ label: string; insertText: string; detail: string; kind: "method" | "field" }>> = {
+  System: [
+    { label: "out", insertText: "out", detail: "PrintStream · java.lang.System", kind: "field" },
+    { label: "err", insertText: "err", detail: "PrintStream · java.lang.System", kind: "field" },
+    { label: "in", insertText: "in", detail: "InputStream · java.lang.System", kind: "field" },
+    { label: "currentTimeMillis()", insertText: "currentTimeMillis()", detail: "long · java.lang.System", kind: "method" },
+    { label: "nanoTime()", insertText: "nanoTime()", detail: "long · java.lang.System", kind: "method" },
+    { label: "getenv(String name)", insertText: "getenv(${1:name})", detail: "String · java.lang.System", kind: "method" },
+    { label: "getProperty(String key)", insertText: "getProperty(${1:key})", detail: "String · java.lang.System", kind: "method" },
+    { label: "exit(int status)", insertText: "exit(${1:0})", detail: "void · java.lang.System", kind: "method" },
+  ],
+  PrintStream: [
+    { label: "println(String x)", insertText: "println(${1})", detail: "void · java.io.PrintStream", kind: "method" },
+    { label: "println()", insertText: "println()", detail: "void · java.io.PrintStream", kind: "method" },
+    { label: "print(String s)", insertText: "print(${1})", detail: "void · java.io.PrintStream", kind: "method" },
+    { label: "printf(String format, Object... args)", insertText: "printf(${1})", detail: "PrintStream · java.io.PrintStream", kind: "method" },
+  ],
+  String: [
+    { label: "length()", insertText: "length()", detail: "int · java.lang.String", kind: "method" },
+    { label: "isEmpty()", insertText: "isEmpty()", detail: "boolean · java.lang.String", kind: "method" },
+    { label: "isBlank()", insertText: "isBlank()", detail: "boolean · java.lang.String", kind: "method" },
+    { label: "trim()", insertText: "trim()", detail: "String · java.lang.String", kind: "method" },
+    { label: "strip()", insertText: "strip()", detail: "String · java.lang.String", kind: "method" },
+    { label: "toLowerCase()", insertText: "toLowerCase()", detail: "String · java.lang.String", kind: "method" },
+    { label: "toUpperCase()", insertText: "toUpperCase()", detail: "String · java.lang.String", kind: "method" },
+    { label: "contains(CharSequence s)", insertText: "contains(${1})", detail: "boolean · java.lang.String", kind: "method" },
+    { label: "startsWith(String prefix)", insertText: "startsWith(${1})", detail: "boolean · java.lang.String", kind: "method" },
+    { label: "endsWith(String suffix)", insertText: "endsWith(${1})", detail: "boolean · java.lang.String", kind: "method" },
+    { label: "equals(Object anObject)", insertText: "equals(${1})", detail: "boolean · java.lang.String", kind: "method" },
+    { label: "equalsIgnoreCase(String anotherString)", insertText: "equalsIgnoreCase(${1})", detail: "boolean · java.lang.String", kind: "method" },
+    { label: "substring(int beginIndex)", insertText: "substring(${1})", detail: "String · java.lang.String", kind: "method" },
+    { label: "replace(CharSequence target, CharSequence replacement)", insertText: "replace(${1}, ${2})", detail: "String · java.lang.String", kind: "method" },
+    { label: "split(String regex)", insertText: "split(${1})", detail: "String[] · java.lang.String", kind: "method" },
+    { label: "format(String format, Object... args)", insertText: "format(${1}, ${2})", detail: "String · java.lang.String", kind: "method" },
+    { label: "valueOf(Object obj)", insertText: "valueOf(${1})", detail: "String · java.lang.String", kind: "method" },
+  ],
+  List: [
+    { label: "size()", insertText: "size()", detail: "int · java.util.List", kind: "method" },
+    { label: "isEmpty()", insertText: "isEmpty()", detail: "boolean · java.util.List", kind: "method" },
+    { label: "get(int index)", insertText: "get(${1})", detail: "E · java.util.List", kind: "method" },
+    { label: "add(E e)", insertText: "add(${1})", detail: "boolean · java.util.List", kind: "method" },
+    { label: "remove(int index)", insertText: "remove(${1})", detail: "E · java.util.List", kind: "method" },
+    { label: "contains(Object o)", insertText: "contains(${1})", detail: "boolean · java.util.List", kind: "method" },
+    { label: "clear()", insertText: "clear()", detail: "void · java.util.List", kind: "method" },
+    { label: "stream()", insertText: "stream()", detail: "Stream<E> · java.util.Collection", kind: "method" },
+    { label: "forEach(Consumer<? super E> action)", insertText: "forEach(${1})", detail: "void · java.lang.Iterable", kind: "method" },
+    { label: "of(E... elements)", insertText: "of(${1})", detail: "List<E> · java.util.List", kind: "method" },
+  ],
+  Set: [
+    { label: "size()", insertText: "size()", detail: "int · java.util.Set", kind: "method" },
+    { label: "isEmpty()", insertText: "isEmpty()", detail: "boolean · java.util.Set", kind: "method" },
+    { label: "add(E e)", insertText: "add(${1})", detail: "boolean · java.util.Set", kind: "method" },
+    { label: "remove(Object o)", insertText: "remove(${1})", detail: "boolean · java.util.Set", kind: "method" },
+    { label: "contains(Object o)", insertText: "contains(${1})", detail: "boolean · java.util.Set", kind: "method" },
+    { label: "clear()", insertText: "clear()", detail: "void · java.util.Set", kind: "method" },
+    { label: "stream()", insertText: "stream()", detail: "Stream<E> · java.util.Collection", kind: "method" },
+    { label: "of(E... elements)", insertText: "of(${1})", detail: "Set<E> · java.util.Set", kind: "method" },
+  ],
+  Map: [
+    { label: "get(Object key)", insertText: "get(${1})", detail: "V · java.util.Map", kind: "method" },
+    { label: "getOrDefault(Object key, V defaultValue)", insertText: "getOrDefault(${1}, ${2})", detail: "V · java.util.Map", kind: "method" },
+    { label: "put(K key, V value)", insertText: "put(${1}, ${2})", detail: "V · java.util.Map", kind: "method" },
+    { label: "computeIfAbsent(K key, Function<? super K, ? extends V> fn)", insertText: "computeIfAbsent(${1}, ${2})", detail: "V · java.util.Map", kind: "method" },
+    { label: "containsKey(Object key)", insertText: "containsKey(${1})", detail: "boolean · java.util.Map", kind: "method" },
+    { label: "remove(Object key)", insertText: "remove(${1})", detail: "V · java.util.Map", kind: "method" },
+    { label: "size()", insertText: "size()", detail: "int · java.util.Map", kind: "method" },
+    { label: "isEmpty()", insertText: "isEmpty()", detail: "boolean · java.util.Map", kind: "method" },
+    { label: "keySet()", insertText: "keySet()", detail: "Set<K> · java.util.Map", kind: "method" },
+    { label: "values()", insertText: "values()", detail: "Collection<V> · java.util.Map", kind: "method" },
+    { label: "entrySet()", insertText: "entrySet()", detail: "Set<Entry<K, V>> · java.util.Map", kind: "method" },
+  ],
+  Optional: [
+    { label: "isPresent()", insertText: "isPresent()", detail: "boolean · java.util.Optional", kind: "method" },
+    { label: "isEmpty()", insertText: "isEmpty()", detail: "boolean · java.util.Optional", kind: "method" },
+    { label: "get()", insertText: "get()", detail: "T · java.util.Optional", kind: "method" },
+    { label: "orElse(T other)", insertText: "orElse(${1})", detail: "T · java.util.Optional", kind: "method" },
+    { label: "orElseGet(Supplier<? extends T> supplier)", insertText: "orElseGet(${1})", detail: "T · java.util.Optional", kind: "method" },
+    { label: "orElseThrow()", insertText: "orElseThrow()", detail: "T · java.util.Optional", kind: "method" },
+    { label: "map(Function<? super T, ? extends U> mapper)", insertText: "map(${1})", detail: "Optional<U> · java.util.Optional", kind: "method" },
+    { label: "ifPresent(Consumer<? super T> action)", insertText: "ifPresent(${1})", detail: "void · java.util.Optional", kind: "method" },
+  ],
+  StringBuilder: [
+    { label: "append(String str)", insertText: "append(${1})", detail: "StringBuilder · java.lang.StringBuilder", kind: "method" },
+    { label: "toString()", insertText: "toString()", detail: "String · java.lang.StringBuilder", kind: "method" },
+    { label: "length()", insertText: "length()", detail: "int · java.lang.StringBuilder", kind: "method" },
+    { label: "isEmpty()", insertText: "isEmpty()", detail: "boolean · java.lang.StringBuilder", kind: "method" },
+  ],
+};
+
+function simpleJavaTypeName(rawType: string): string {
+  const withoutGenerics = rawType.replace(/<[^>]*>/g, "").replace(/\[\]/g, "").trim();
+  const base = withoutGenerics.split(".").pop() || "";
+  if (base === "ArrayList" || base === "LinkedList" || base === "Collection") return "List";
+  if (base === "HashSet" || base === "LinkedHashSet" || base === "TreeSet") return "Set";
+  if (base === "HashMap" || base === "LinkedHashMap" || base === "TreeMap" || base === "ConcurrentHashMap") return "Map";
+  return base;
+}
+
+export interface JavaLocalBinding {
+  name: string;
+  type: string;
+  line: number;
+}
+
+/**
+ * Extracts local variable and parameter names visible up to `line` when JDT LS
+ * could not analyze an incomplete method body.
+ */
+export function localScopeBindings(
+  source: string,
+  line: number,
+  parsedMembers: ReturnType<typeof parseJavaMembers> = parseJavaMembers(source),
+): JavaLocalBinding[] {
+  const masked = maskJavaLiterals(source);
+  const lines = masked.split(/\r?\n/);
+  const limit = Math.min(Math.max(1, line), lines.length);
+  const method = enclosingMethodAt(parsedMembers, limit);
+  const startLine = method ? Math.max(1, method.line) : Math.max(1, limit - 80);
+  const bindings: JavaLocalBinding[] = [];
+  const seen = new Set<string>();
+  const add = (type: string, name: string, declaredLine: number) => {
+    if (!name || name === "_" || seen.has(name) || declaredLine >= limit) return;
+    if (/^(?:if|else|for|while|switch|case|return|new|throw|catch|try|class|void)$/.test(name)) return;
+    seen.add(name);
+    bindings.push({ type: type.trim() || "var", name, line: declaredLine });
+  };
+
+  if (method?.parameters.length) {
+    for (const parameter of method.parameters) {
+      add(parameter.type, parameter.name, Math.max(1, method.line - 1));
+    }
+  }
+
+  for (let current = startLine; current < limit; current += 1) {
+    const rawLine = lines[current - 1] || "";
+    const trimmed = rawLine.trim();
+    if (!trimmed) continue;
+
+    for (const match of trimmed.matchAll(/\b(?:for|catch)\s*\(\s*(?:final\s+)?([A-Za-z_$][\w$.<>[\], ?]*)\s+([A-Za-z_$][\w$]*)\s*(?::|\))/g)) {
+      add(match[1], match[2], current);
+    }
+
+    const declaration = trimmed.match(/^(?:final\s+)?([A-Za-z_$][\w$.]*(?:<[^;{}()]*>)?(?:\[\])*)\s+([A-Za-z_$][\w$]*)\s*(?:=|;|,)/);
+    if (declaration) {
+      const candidateType = declaration[1];
+      if (!/^(?:return|throw|new|import|package|case|else|yield)$/.test(candidateType)) {
+        add(candidateType, declaration[2], current);
+      }
+    }
+  }
+  return bindings;
+}
+
+/**
+ * Fallback Java completions used only when JDT LS returns no items for an
+ * incomplete line or unresolved file, so autocomplete never stalls on "No suggestions".
+ */
+export function degradedJavaCompletions(
+  source: string,
+  context: { line: number; receiver?: string },
+): Array<{ label: string; insertText: string; detail: string; kind: "variable" | "method" | "field" | "class" | "interface" | "keyword" }> {
+  const members = parseJavaMembers(source);
+  const locals = localScopeBindings(source, context.line, members);
+  const receiver = (context.receiver || "").trim();
+
+  if (receiver) {
+    if (receiver === "System.out" || receiver === "System.err") {
+      return [...KNOWN_JAVA_TYPE_MEMBERS.PrintStream];
+    }
+    const bareReceiver = receiver.replace(/^this\./, "");
+    const localMatch = locals.find((entry) => entry.name === bareReceiver);
+    const fieldMatch = members.fields.find((field) => field.name === bareReceiver);
+    const resolvedType = simpleJavaTypeName(localMatch?.type || fieldMatch?.type || bareReceiver);
+    const known = KNOWN_JAVA_TYPE_MEMBERS[resolvedType];
+    if (known) return [...known];
+    return [];
+  }
+
+  const out: Array<{ label: string; insertText: string; detail: string; kind: "variable" | "method" | "field" | "class" | "interface" | "keyword" }> = [];
+  const seen = new Set<string>();
+  const push = (item: { label: string; insertText: string; detail: string; kind: "variable" | "method" | "field" | "class" | "interface" | "keyword" }) => {
+    if (seen.has(item.label)) return;
+    seen.add(item.label);
+    out.push(item);
+  };
+
+  for (const local of locals) {
+    push({
+      label: local.name,
+      insertText: local.name,
+      detail: `${local.type} · lokal`,
+      kind: "variable",
+    });
+  }
+  for (const type of members.types) {
+    push({
+      label: type.name,
+      insertText: type.name,
+      detail: "Im aktuellen File",
+      kind: type.kind === "interface" ? "interface" : "class",
+    });
+  }
+  for (const standardType of JAVA_DEGRADED_TYPES) {
+    push({
+      label: standardType.name,
+      insertText: standardType.name,
+      detail: standardType.detail,
+      kind: standardType.kind,
+    });
+  }
+  for (const keyword of JAVA_DEGRADED_KEYWORDS) {
+    push({
+      label: keyword,
+      insertText: keyword,
+      detail: "Java-Schlüsselwort",
+      kind: "keyword",
+    });
+  }
+  return out;
+}

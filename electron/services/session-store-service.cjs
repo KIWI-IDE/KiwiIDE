@@ -68,8 +68,20 @@ class SessionStoreService {
       // Temp file plus rename: a crash during the write leaves the previous
       // session whole instead of half of this one.
       const temporary = `${file}.${process.pid}.tmp`;
-      await fs.writeFile(temporary, text, "utf8");
-      await renameWithRetry(temporary, file);
+      try {
+        await fs.writeFile(temporary, text, "utf8");
+        await renameWithRetry(temporary, file);
+      } finally {
+        await fs.rm(temporary, { force: true }).catch(() => undefined);
+      }
+      // Best-effort sweep of orphaned .tmp files left behind by crashed processes.
+      const baseName = path.basename(file);
+      const entries = await fs.readdir(this.directory).catch(() => []);
+      for (const entry of entries) {
+        if (entry.startsWith(`${baseName}.`) && entry.endsWith(".tmp")) {
+          await fs.rm(path.join(this.directory, entry), { force: true }).catch(() => undefined);
+        }
+      }
     });
     this.writing.set(file, next);
     await next;

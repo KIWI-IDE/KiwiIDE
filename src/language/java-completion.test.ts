@@ -13,6 +13,8 @@ import {
   needsStatementSemicolon,
   enclosingMethodAt,
   parseJavaMembers,
+  localScopeBindings,
+  degradedJavaCompletions,
 } from "./java-completion";
 
 const source = [
@@ -573,5 +575,37 @@ describe("memberAccessReceiver on chained invocations", () => {
     expect(memberAccessReceiver('LeafCloud.get().players().')).toBe("players");
     expect(memberAccessReceiver('player.')).toBe("player");
     expect(memberAccessReceiver('1.')).toBeNull();
+  });
+});
+
+describe("degraded fallback completions on incomplete Java code", () => {
+  const brokenSource = [
+    "import java.util.List;",
+    "public class Demo {",
+    "    public static void main(String[] args) {",
+    "        List<String> items = List.of(\"a\");",
+    "        System.out.",
+    "        it",
+    "    }",
+    "}",
+  ].join("\n");
+
+  it("extracts local variables and parameters up to the caret line", () => {
+    const bindings = localScopeBindings(brokenSource, 6);
+    expect(bindings.map((b) => b.name)).toContain("args");
+    expect(bindings.map((b) => b.name)).toContain("items");
+  });
+
+  it("provides locals, standard types, and known receiver members when JDT returns empty", () => {
+    const bare = degradedJavaCompletions(brokenSource, { line: 6 });
+    expect(bare.map((entry) => entry.label)).toContain("items");
+    expect(bare.map((entry) => entry.label)).toContain("String");
+
+    const dotItems = degradedJavaCompletions(brokenSource, { line: 6, receiver: "items" });
+    expect(dotItems.map((entry) => entry.label)).toContain("size()");
+    expect(dotItems.map((entry) => entry.label)).toContain("get(int index)");
+
+    const dotOut = degradedJavaCompletions(brokenSource, { line: 5, receiver: "System.out" });
+    expect(dotOut.map((entry) => entry.label)).toContain("println(String x)");
   });
 });

@@ -100,6 +100,15 @@ describe("keeping a session across a crash", () => {
     expect(await store.load(project)).toBeNull();
   });
 
+  it("sweeps stale .tmp sibling files left behind by crashed processes", async () => {
+    await store.save(project, { files: [{ path: "A.java" }] });
+    const sessionFile = store.fileFor(project);
+    writeFileSync(`${sessionFile}.99999.tmp`, "{ stale }", "utf8");
+    await store.save(project, { files: [{ path: "B.java" }] });
+    const remaining = readdirSync(path.join(userData, "sessions"));
+    expect(remaining.some((name) => name.endsWith(".tmp"))).toBe(false);
+  });
+
   it("survives clearing something that was never there", async () => {
     await expect(store.clear(project)).resolves.toMatchObject({ cleared: true });
   });

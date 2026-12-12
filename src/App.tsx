@@ -743,6 +743,8 @@ function IdeApp() {
   const dockSelectionRef = useRef<DockSelection>(dockSelection);
   /** Tabs that exist right now; handlers outside render need them too. */
   const availablePanelViewsRef = useRef<PanelView[]>([]);
+  /** Tracks manual dock/visibility adjustments made before async session restore finishes. */
+  const userMutatedPanelLayoutRef = useRef(false);
   /** Latest snapshot builder, for the publisher effect further down. */
   const panelSnapshotRef = useRef<(() => PanelWindowSnapshot) | null>(null);
   // The relay subscribes once and reaches the handlers through these, so a
@@ -2007,10 +2009,10 @@ function IdeApp() {
       cancelled = true;
     };
   }, [backgroundPath]);
-  // The configured ranking is the standing default; the completion actions set
-  // it explicitly per keystroke. Without this the setting was stored and never
-  // read, so automatic suggestions always ranked as "basic".
-  languageProviderRef.current?.setCompletionIntent(settings.completionMode);
+  useEffect(() => {
+    languageProviderRef.current?.setDefaultCompletionIntent(settings.completionMode);
+  }, [settings.completionMode]);
+
   completionSettingsRef.current = {
     autoPopup: settings.completionAutoPopup,
     caseSensitive: settings.completionCaseSensitive,
@@ -3083,6 +3085,7 @@ function IdeApp() {
     // No entry at all means every tab sits at the bottom, which is where they
     // all start out.
     panelViewDocksRef.current = {};
+    userMutatedPanelLayoutRef.current = true;
     setPanelViewDocks({});
     setDockSelection({});
     setHiddenDocks([]);
@@ -3126,10 +3129,12 @@ function IdeApp() {
 
   const dockPanelView = useCallback((view: PanelView, target: DockEdge) => {
     cancelPanelDockDrag();
+    userMutatedPanelLayoutRef.current = true;
     // Dropping a tab on an edge also puts that window in front there, the way
     // dragging one in IntelliJ does. Its old edge falls back to its first tab.
     setPanel(view);
     setPanelVisible(true);
+    setHiddenDocks((current) => current.filter((item) => item !== target));
     if (target === "floating") placeFloatingWindow();
     const next = assignPanelDock(panelViewDocksRef.current, view, target);
     if (next !== panelViewDocksRef.current) {
@@ -3148,6 +3153,7 @@ function IdeApp() {
   const dockPanelEdge = useCallback((from: DockEdge, target: DockEdge) => {
     cancelPanelDockDrag();
     if (from === target) return;
+    userMutatedPanelLayoutRef.current = true;
     const docks = panelViewDocksRef.current;
     const available = availablePanelViewsRef.current;
     const shown = activeViewForDock(docks, from, dockSelectionRef.current[from] ?? null, available);
@@ -4203,6 +4209,7 @@ function IdeApp() {
       }
     }
     liveContentsRef.current.clear();
+    userMutatedPanelLayoutRef.current = false;
     setSessionRestoredRoot("");
     const registered = await window.kiwi.workspace.register(root);
     if (!registered) throw new Error("Der Projektordner ist nicht mehr verfügbar.");
@@ -4438,7 +4445,9 @@ function IdeApp() {
       // The full session is flushed synchronously during beforeunload and is
       // therefore the freshest source during a renderer reload. The separate
       // panel snapshot remains the fallback when tab/session restore is off.
-      applyPanelLayout(persisted || persistedPanelLayout, loadedSettings.panelViewDocks);
+      if (!userMutatedPanelLayoutRef.current) {
+        applyPanelLayout(persisted || persistedPanelLayout, loadedSettings.panelViewDocks);
+      }
       if (persisted?.cursor) {
         setCursor(persisted.cursor);
         window.setTimeout(() => {
@@ -5359,6 +5368,8 @@ function IdeApp() {
         liveContentsRef.current.delete(file.path.toLocaleLowerCase());
         if (workspaceRoot && file.language === "java") {
           void window.kiwi?.language.close({ root: workspaceRoot, file: file.path });
+        } else if (workspaceRoot && file.language !== "java") {
+          void window.kiwi?.polyglot.close({ root: workspaceRoot, file: file.path }).catch(() => false);
         }
       }
       const remaining = openFiles.filter((file) => !paths.has(file.path));
@@ -5511,6 +5522,7 @@ function IdeApp() {
         editor.executeEdits("kiwi.generateMembers", [{ range: model.getFullModelRange(), text: next }]);
         editor.pushUndoStop();
       } else {
+        liveContentsRef.current.set(activeFile.path.toLocaleLowerCase(), next);
         setOpenFiles((files) => files.map((file) => file.path === activeFile.path ? { ...file, content: next } : file));
       }
       toast("Java-Member generiert", "success");
@@ -5972,6 +5984,16 @@ function IdeApp() {
           const updatedContent = extension === ".java"
             ? await window.kiwi!.file.read(nextPath)
             : null;
+          const oldKey = target.path.toLocaleLowerCase();
+          const newKey = nextPath.toLocaleLowerCase();
+          if (updatedContent !== null) {
+            liveContentsRef.current.delete(oldKey);
+            liveContentsRef.current.set(newKey, updatedContent);
+          } else if (liveContentsRef.current.has(oldKey)) {
+            const buffered = liveContentsRef.current.get(oldKey)!;
+            liveContentsRef.current.delete(oldKey);
+            liveContentsRef.current.set(newKey, buffered);
+          }
           setOpenFiles((files) => files.map((file) =>
             file.path === target.path
               ? {
@@ -6009,6 +6031,11 @@ function IdeApp() {
         ...[...items].filter((path) => !isPathWithin(path, target.path)),
         ...ancestorDirectories(workspaceRootRef.current, dirname(target.path)),
       ]));
+      for (const candidateKey of [...liveContentsRef.current.keys()]) {
+        if (isPathWithin(candidateKey, target.path.toLocaleLowerCase())) {
+          liveContentsRef.current.delete(candidateKey);
+        }
+      }
       setOpenFiles((files) => files.filter((file) => !isPathWithin(file.path, target.path)));
       if (activePath && isPathWithin(activePath, target.path)) setActivePath(null);
       if (splitPath && isPathWithin(splitPath, target.path)) setSplitPath(null);
@@ -6168,6 +6195,11 @@ function IdeApp() {
           completed.push(await kiwi.file.transfer(node.path, directory, clipboard.move));
         }
         if (clipboard.move) {
+          for (const candidateKey of [...liveContentsRef.current.keys()]) {
+            if (clipboard.nodes.some((node) => isPathWithin(candidateKey, node.path.toLocaleLowerCase()))) {
+              liveContentsRef.current.delete(candidateKey);
+            }
+          }
           setOpenFiles((files) => files.filter((file) =>
             !clipboard.nodes.some((node) => isPathWithin(file.path, node.path))));
           updateExplorerClipboard(null);
@@ -6296,6 +6328,13 @@ function IdeApp() {
               languageId: "java",
             }).catch(() => undefined);
           }
+        }
+        for (const file of refreshedFiles) {
+          liveContentsRef.current.set(file.path.toLocaleLowerCase(), file.content);
+        }
+        for (const oldFile of openFiles) {
+          const nextPath = remap(oldFile.path);
+          if (nextPath !== oldFile.path) liveContentsRef.current.delete(oldFile.path.toLocaleLowerCase());
         }
         setOpenFiles(refreshedFiles);
         if (activePath) setActivePath(remap(activePath));
@@ -7521,6 +7560,7 @@ function IdeApp() {
         return;
       }
       await window.kiwi.file.write(sourcePath, after);
+      liveContentsRef.current.set(sourcePath.toLocaleLowerCase(), after);
       setOpenFiles((files) => files.map((file) => file.path === sourcePath
         ? { ...file, content: after, savedContent: after }
         : file));
@@ -7890,11 +7930,16 @@ function IdeApp() {
     });
     if (window.kiwi) {
       polyglotProviderRef.current?.dispose();
-      polyglotProviderRef.current = registerPolyglotLanguageProviders(monaco, window.kiwi, (model) => {
-        const roots = [workspaceRootRef.current, ...sessionsRef.current.keys()].filter(Boolean);
-        return roots.sort((a, b) => b.length - a.length).find((root) => isPathWithin(model.uri.fsPath, root))
-          || (model.uri.fsPath ? dirname(model.uri.fsPath) : "");
-      });
+      polyglotProviderRef.current = registerPolyglotLanguageProviders(
+        monaco,
+        window.kiwi,
+        (model) => {
+          const roots = [workspaceRootRef.current, ...sessionsRef.current.keys()].filter(Boolean);
+          return roots.sort((a, b) => b.length - a.length).find((root) => isPathWithin(model.uri.fsPath, root))
+            || (model.uri.fsPath ? dirname(model.uri.fsPath) : "");
+        },
+        () => completionSettingsRef.current.commitCharacters ?? "(.;",
+      );
       if (effectiveCustomLanguagesRef.current.length > 0) {
         polyglotProviderRef.current.syncCustomLanguages(effectiveCustomLanguagesRef.current);
       }
@@ -8103,16 +8148,6 @@ function IdeApp() {
     });
     const triggerCompletion = (instance: MonacoEditor.ICodeEditor, intent: "basic" | "smart") => {
       languageProviderRef.current?.setCompletionIntent(intent);
-      const model = instance.getModel();
-      if (model && workspaceRootRef.current && model.getLanguageId() === "java" && window.kiwi) {
-        // Trigger sync non-blockingly so Ctrl+Space still shows local/template
-        // completions immediately even while Gradle or JDT LS is indexing.
-        void window.kiwi.language.change({
-          root: workspaceRootRef.current,
-          file: model.uri.fsPath,
-          text: model.getValue(),
-        }).catch(() => undefined);
-      }
       instance.trigger("keyboard", "editor.action.triggerSuggest", {});
     };
     editor.addAction({
@@ -8514,13 +8549,17 @@ function IdeApp() {
             forceMoveMarkers: true,
           }]);
           const content = model.getValue();
+          liveContentsRef.current.set(key, content);
           setOpenFiles((files) => files.map((file) => file.path.toLocaleLowerCase() === key
             ? { ...file, content, preview: false }
             : file));
         } else {
-          setOpenFiles((files) => files.map((file) => file.path.toLocaleLowerCase() === key
-            ? { ...file, content: applyCollabEdit(file.content, payload.edit), preview: false }
-            : file));
+          setOpenFiles((files) => files.map((file) => {
+            if (file.path.toLocaleLowerCase() !== key) return file;
+            const nextContent = applyCollabEdit(liveFileContent(file), payload.edit);
+            liveContentsRef.current.set(key, nextContent);
+            return { ...file, content: nextContent, preview: false };
+          }));
         }
       } finally {
         // Monaco emits its change synchronously. Keeping the marker to the next
@@ -8576,6 +8615,7 @@ function IdeApp() {
       collabRemoteEditsRef.current.add(key);
       try {
         if (model && model.getValue() !== payload.text) model.setValue(payload.text);
+        liveContentsRef.current.set(key, payload.text);
         setOpenFiles((files) => files.map((file) => file.path.toLocaleLowerCase() === key
           ? { ...file, content: payload.text, savedContent: payload.text, preview: false }
           : file));
@@ -10674,10 +10714,15 @@ function IdeApp() {
     }
     if (activeDocument === "github-actions") return <Suspense fallback={null}><GitHubActionsView root={workspaceRoot} onConnect={() => setGithubSignInOpen(true)} onClose={() => setActiveDocument(null)} /></Suspense>;
     if (activeDocument === "structural-search") return <Suspense fallback={null}><StructuralSearchView root={workspaceRoot}
-      dirtyFiles={() => currentSessionRef.current.files.filter(isUnsaved).map(file => file.path)}
+      dirtyFiles={() => currentSessionRef.current.files.filter((file) => liveFileContent(file) !== file.savedContent).map(file => file.path)}
       onOpen={(file, line, column) => { void openFile(file, { line, column }); }}
       onApply={result => {
-        setOpenFiles(files => files.map(file => { const change = result.files.find(change => samePath(change.file, file.path)); return change && !isUnsaved(file) ? { ...file, content: change.content, savedContent: change.content } : file; }));
+        setOpenFiles(files => files.map(file => {
+          const change = result.files.find(change => samePath(change.file, file.path));
+          if (!change || liveFileContent(file) !== file.savedContent) return file;
+          liveContentsRef.current.set(file.path.toLocaleLowerCase(), change.content);
+          return { ...file, content: change.content, savedContent: change.content };
+        }));
         void refreshGit(workspaceRoot); toast(`Updated ${result.files.length} files.`, "success");
       }} onClose={() => setActiveDocument(null)} /></Suspense>;
 
@@ -11709,6 +11754,86 @@ function IdeApp() {
     ],
   };
 
+  const editorOptionsByProfile = useMemo(
+    () => new Map<string, MonacoEditor.IStandaloneEditorConstructionOptions>(),
+    [settings, editorFont, fontSize, minimap, wordWrap, editorFeel],
+  );
+  const stableEditorOptions = (readOnly: boolean, language: string): MonacoEditor.IStandaloneEditorConstructionOptions => {
+    const tabSize = editorTabSize(settings, language);
+    const prose = language === "plaintext" || language === "markdown";
+    const key = `${readOnly ? 1 : 0}:${tabSize}:${prose ? 1 : 0}`;
+    const cached = editorOptionsByProfile.get(key);
+    if (cached) return cached;
+    const options: MonacoEditor.IStandaloneEditorConstructionOptions = {
+      readOnly,
+      domReadOnly: readOnly,
+      fontFamily: editorFont,
+      fontSize,
+      lineHeight: Math.round(fontSize * settings.lineHeight),
+      lineNumbers: settings.lineNumbers ? "on" : "off",
+      renderWhitespace: settings.renderWhitespace,
+      minimap: { enabled: minimap, renderCharacters: false, maxColumn: 90, scale: 1 },
+      wordWrap: wordWrap ? "on" : "off",
+      automaticLayout: true,
+      codeLens: true,
+      codeLensFontSize: Math.max(11, fontSize - 2),
+      glyphMargin: true,
+      padding: { top: 14, bottom: 16 },
+      scrollBeyondLastLine: true,
+      ...editorFeelOptions(editorFeel, settings.reducedMotion),
+      stickyScroll: { enabled: settings.stickyScroll },
+      bracketPairColorization: { enabled: settings.bracketPairColorization },
+      guides: { bracketPairs: settings.bracketPairColorization, indentation: settings.indentGuides !== false },
+      cursorStyle: settings.cursorStyle || "line",
+      suggest: {
+        showIcons: true,
+        showInlineDetails: true,
+        showSnippets: settings.completionShowSnippets,
+        showMethods: settings.completionShowMethods,
+        showFunctions: settings.completionShowMethods,
+        showConstructors: settings.completionShowTypes,
+        showClasses: settings.completionShowTypes,
+        showInterfaces: settings.completionShowTypes,
+        showModules: settings.completionShowTypes,
+        showProperties: settings.completionShowFields,
+        showFields: settings.completionShowFields,
+        showVariables: true,
+        showKeywords: true,
+        showTypeParameters: true,
+        preview: true,
+        previewMode: "subwordSmart",
+        localityBonus: true,
+        shareSuggestSelections: true,
+        showDeprecated: true,
+        snippetsPreventQuickSuggestions: false,
+        showStatusBar: true,
+        insertMode: "insert",
+      },
+      quickSuggestions: settings.completionAutoPopup ? { other: true, comments: false, strings: false } : false,
+      quickSuggestionsDelay: settings.completionDelay,
+      suggestOnTriggerCharacters: settings.completionAutoPopup,
+      suggestSelection: "recentlyUsedByPrefix",
+      tabCompletion: "on",
+      wordBasedSuggestions: prose ? "currentDocument" : "off",
+      acceptSuggestionOnEnter: settings.completionCommitOnEnter === false ? "off" : "smart",
+      multiCursorModifier: settings.gotoDefinitionModifier === "alt" ? "ctrlCmd" : "alt",
+      acceptSuggestionOnCommitCharacter: Boolean((settings.completionCommitCharacters || "").length),
+      parameterHints: { enabled: true, cycle: true },
+      inlayHints: { enabled: settings.inlayHints ? "on" : "off" },
+      "semanticHighlighting.enabled": true,
+      inlineSuggest: { enabled: true, showToolbar: "onHover" },
+      fixedOverflowWidgets: true,
+      formatOnPaste: true,
+      formatOnType: true,
+      tabSize,
+      insertSpaces: settings.insertSpaces,
+      detectIndentation: false,
+      trimAutoWhitespace: false,
+    };
+    editorOptionsByProfile.set(key, options);
+    return options;
+  };
+
   const renderCodeEditor = (file: OpenFile, primary: boolean) => (
     /*
      * Keyed by the pane, never by the file.
@@ -11910,98 +12035,7 @@ function IdeApp() {
             });
           }
         }}
-        options={{
-          // A class out of a jar has no file to save into, and a decompiled
-          // body is not the source anybody wrote.
-          readOnly: Boolean(file.readOnly),
-          domReadOnly: Boolean(file.readOnly),
-          fontFamily: editorFont,
-          fontSize,
-          lineHeight: Math.round(fontSize * settings.lineHeight),
-          lineNumbers: settings.lineNumbers ? "on" : "off",
-          renderWhitespace: settings.renderWhitespace,
-          minimap: { enabled: minimap, renderCharacters: false, maxColumn: 90, scale: 1 },
-          wordWrap: wordWrap ? "on" : "off",
-          automaticLayout: true,
-          codeLens: true,
-          codeLensFontSize: Math.max(11, fontSize - 2),
-          glyphMargin: true,
-          padding: { top: 14, bottom: 16 },
-          scrollBeyondLastLine: true,
-          // Everything about how it feels, in one place, so the caret's speed
-          // and the setting that names it can never disagree.
-          ...editorFeelOptions(editorFeel, settings.reducedMotion),
-          stickyScroll: { enabled: settings.stickyScroll },
-          bracketPairColorization: { enabled: settings.bracketPairColorization },
-          guides: { bracketPairs: settings.bracketPairColorization, indentation: settings.indentGuides !== false },
-          cursorStyle: settings.cursorStyle || "line",
-          suggest: {
-            showIcons: true,
-            showInlineDetails: true,
-            showSnippets: settings.completionShowSnippets,
-            showMethods: settings.completionShowMethods,
-            showFunctions: settings.completionShowMethods,
-            showConstructors: settings.completionShowTypes,
-            showClasses: settings.completionShowTypes,
-            showInterfaces: settings.completionShowTypes,
-            showModules: settings.completionShowTypes,
-            showProperties: settings.completionShowFields,
-            showFields: settings.completionShowFields,
-            showVariables: true,
-            showKeywords: true,
-            showTypeParameters: true,
-            preview: true,
-            previewMode: "subwordSmart",
-            localityBonus: true,
-            shareSuggestSelections: true,
-            showDeprecated: true,
-            snippetsPreventQuickSuggestions: false,
-            showStatusBar: true,
-            // Accepting a suggestion in the middle of existing text must not
-            // eat what follows the caret. The language server sends both an
-            // insert and a replace range; this picks the one that keeps it.
-            insertMode: "insert",
-          },
-          quickSuggestions: settings.completionAutoPopup ? { other: true, comments: false, strings: false } : false,
-          quickSuggestionsDelay: settings.completionDelay,
-          suggestOnTriggerCharacters: settings.completionAutoPopup,
-          suggestSelection: "recentlyUsedByPrefix",
-          tabCompletion: "on",
-          wordBasedSuggestions: "off",
-          // "smart" accepts on Enter only where it cannot be a newline the
-          // author meant; off means Enter is always a newline and Tab accepts.
-          acceptSuggestionOnEnter: settings.completionCommitOnEnter === false ? "off" : "smart",
-          // Monaco spends Ctrl and Alt on go-to-definition and multi-cursor,
-          // one each; naming the multi-cursor one is how the other is chosen.
-          multiCursorModifier: settings.gotoDefinitionModifier === "alt" ? "ctrlCmd" : "alt",
-          acceptSuggestionOnCommitCharacter: Boolean((settings.completionCommitCharacters || "").length),
-          parameterHints: { enabled: true, cycle: true },
-          inlayHints: { enabled: settings.inlayHints ? "on" : "off" },
-          // Standalone Monaco keeps its themes' semanticHighlighting flag at
-          // false, so without this the tokens the server sends are decoded and
-          // then thrown away.
-          "semanticHighlighting.enabled": true,
-          inlineSuggest: { enabled: true, showToolbar: "onHover" },
-          // Hovers and the suggest details are laid out inside the editor box by
-          // default, so near the right or bottom edge they were pushed off the
-          // screen. Fixed overflow widgets are positioned against the viewport.
-          fixedOverflowWidgets: true,
-          formatOnPaste: true,
-          formatOnType: true,
-          tabSize: editorTabSize(settings, file.language),
-          insertSpaces: settings.insertSpaces,
-          // The configured width is the width. Monaco guesses one from the
-          // file it is given and lets the guess override the setting, so a
-          // Java file that happened to carry two-space lines made Tab insert
-          // two spaces and Enter indent by two — with the setting still
-          // reading four, and the behaviour changing from file to file.
-          detectIndentation: false,
-          // Whitespace stays where it was typed. Monaco takes the indent back
-          // out of a line that was left empty, so a blank line inside a method
-          // lost the indentation it was given and the caret jumped to column
-          // one on returning to it.
-          trimAutoWhitespace: false,
-        }}
+        options={stableEditorOptions(Boolean(file.readOnly), file.language)}
       />
     </div>
   );
@@ -12180,6 +12214,7 @@ function IdeApp() {
 
   /** Closing one tool window leaves the others where they are. */
   const hideDock = (edge: DockEdge) => {
+    userMutatedPanelLayoutRef.current = true;
     const next = focusAfterHidingDock(panelViewDocks, hiddenDocks, edge, panel, availablePanelViews);
     if (!next) {
       // Nothing else is on screen: hide the whole output area and forget the
@@ -12667,7 +12702,7 @@ function IdeApp() {
                         onClick={async () => {
                           const filePath = activeFile?.path;
                           if (!filePath) return;
-                          if (activeFile.content !== activeFile.savedContent) {
+                          if (liveFileContent(activeFile) !== activeFile.savedContent) {
                             const saved = await saveFile(filePath, true);
                             if (!saved) return;
                           }

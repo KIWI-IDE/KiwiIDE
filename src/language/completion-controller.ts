@@ -195,7 +195,13 @@ export function camelHumpScore(label: string, query: string) {
   const candidate = label.toLowerCase();
   const needle = query.toLowerCase();
   if (candidate === needle) return 0;
-  if (candidate.startsWith(needle)) return 5 + Math.min(20, label.length - query.length);
+  if (candidate.startsWith(needle)) {
+    const excess = label.length - query.length;
+    const casePenalty = label.startsWith(query) ? 0 : 8;
+    // Concise prefix matches (e.g. `String` for `Str`) sit meaningfully ahead
+    // of longer siblings (`StrictMath`, `StringBuilder`) without relaxing MAX_RANK_SHIFT.
+    return (excess <= 4 ? -30 + excess * 4 : 20 + Math.min(36, (excess - 4) * 5)) + casePenalty;
+  }
   const capitals = label.replace(/[^A-Z0-9]/g, "").toLowerCase();
   if (capitals.startsWith(needle)) return 28 + Math.min(20, capitals.length - needle.length);
   let cursor = 0;
@@ -336,6 +342,20 @@ export const MAX_RANK_SHIFT = 8;
 const POINTS_PER_PLACE = 12;
 
 /**
+ * Narrows the language server's commit characters to the user's configured set.
+ */
+export function narrowCommitCharacters(
+  proposed: string[] | undefined,
+  allowed: string,
+): string[] | undefined {
+  if (!proposed?.length) return undefined;
+  const wanted = new Set(String(allowed ?? "").split(""));
+  if (!wanted.size) return [];
+  const kept = proposed.filter((character) => wanted.has(character));
+  return kept.length ? kept : [];
+}
+
+/**
  * Orders the list, keeping the server's ranking underneath.
  *
  * Kiwi's score used to be the whole sort key, with the server's relevance kept
@@ -435,11 +455,13 @@ export function parameterTypesFromSignature(signatureHelp: any): string[] {
 export class CompletionRequestGate {
   private sequence = 0;
   private lastBasicAt = 0;
+  private manualAt = 0;
   private intent: CompletionIntent = "basic";
 
   setIntent(intent: CompletionIntent) {
+    const now = Date.now();
+    this.manualAt = now;
     if (intent === "basic") {
-      const now = Date.now();
       this.intent = now - this.lastBasicAt < 1200 ? "broaden" : "basic";
       this.lastBasicAt = now;
     } else {
@@ -448,8 +470,20 @@ export class CompletionRequestGate {
     return this.intent;
   }
 
+  /**
+   * Synchronizes the configured standing completion mode (from user settings)
+   * without counting as a repeated manual Ctrl+Space keystroke that triggers "broaden".
+   */
+  setDefaultIntent(intent: CompletionIntent) {
+    this.intent = intent;
+    this.lastBasicAt = 0;
+    this.manualAt = 0;
+    return this.intent;
+  }
+
   begin() {
-    return { id: ++this.sequence, intent: this.intent };
+    const manual = this.manualAt > 0 && Date.now() - this.manualAt <= 400;
+    return { id: ++this.sequence, intent: this.intent, manual };
   }
 
   isCurrent(id: number) {

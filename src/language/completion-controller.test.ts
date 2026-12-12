@@ -208,4 +208,27 @@ describe("keeping the server's relevance underneath", () => {
     );
     expect(ranked[0].label).toBe("displayName()");
   });
+
+  it("ranks concise exact-prefix String ahead of StrictMath and StringBuilder", () => {
+    const ranked = dedupeAndRankCompletions(
+      [
+        server("StrictMath", "00001"),
+        server("StringBuffer", "00002"),
+        server("StringBuilder", "00003"),
+        server("String", "00004"),
+      ],
+      "Str",
+      "basic",
+    );
+    expect(ranked[0].label).toBe("String");
+  });
+
+  it("does not misinterpret standing default mode sync as a repeated Ctrl+Space broaden", () => {
+    const gate = new CompletionRequestGate();
+    expect(gate.setDefaultIntent("smart")).toBe("smart");
+    expect(gate.setDefaultIntent("basic")).toBe("basic");
+    expect(gate.setDefaultIntent("basic")).toBe("basic");
+    expect(gate.setIntent("basic")).toBe("basic");
+    expect(gate.setIntent("basic")).toBe("broaden");
+  });
 });

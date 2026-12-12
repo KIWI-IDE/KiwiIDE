@@ -238,6 +238,7 @@ describe("providers survive a language server that does not answer", () => {
           getModelMarkers: () => [],
           setModelMarkers: () => undefined,
           getModels: () => [],
+          getEditors: () => [],
           getModel: () => null,
         },
       } as never,
@@ -398,6 +399,7 @@ describe("what the completion provider hands Monaco", () => {
           getModelMarkers: () => [],
           setModelMarkers: () => undefined,
           getModels: () => [],
+          getEditors: () => [],
           getModel: () => null,
         },
       },
@@ -597,5 +599,99 @@ describe("what the completion provider hands Monaco", () => {
     );
     expect(result.suggestions).toHaveLength(1);
     expect(find(result, "ArrayList").insertText).toBe("ArrayList");
+  });
+
+  it("skips sequential signatureHelp outside call parentheses even in smart mode", async () => {
+    const { providers, monaco } = fakeMonaco();
+    const methods: string[] = [];
+    const api = {
+      language: {
+        request: async (_root: string, method: string) => {
+          methods.push(method);
+          return method === "textDocument/completion" ? { items: [{ label: "String", kind: 7, detail: "java.lang" }] } : null;
+        },
+        change: async () => undefined,
+      },
+      debug: { listBreakpoints: async () => [], start: async () => undefined },
+    };
+    const controller = installJavaLanguageProviders(monaco as never, api as never, () => "C:/projekt", settings() as never);
+    controller.setDefaultCompletionIntent("smart");
+    const line = "        Str";
+    const result = await providers.completion.provideCompletionItems(
+      editorModel(line, nextUri()) as never,
+      { lineNumber: 1, column: line.length + 1 },
+      { triggerKind: 1 },
+      { isCancellationRequested: false },
+    );
+    expect(find(result, "String")).toBeTruthy();
+    expect(methods).not.toContain("textDocument/signatureHelp");
+  });
+
+  it("reuses exact cached result on retrigger without a second completion RPC", async () => {
+    let completionCalls = 0;
+    const { providers, monaco } = fakeMonaco();
+    const api = {
+      language: {
+        request: async (_root: string, method: string) => {
+          if (method === "textDocument/completion") {
+            completionCalls += 1;
+            return new Promise((resolve) => {
+              setTimeout(() => resolve({ items: [{ label: "println", kind: 2 }] }), 320);
+            });
+          }
+          return null;
+        },
+        change: async () => undefined,
+      },
+      debug: { listBreakpoints: async () => [], start: async () => undefined },
+    };
+    const controller = installJavaLanguageProviders(monaco as never, api as never, () => "C:/projekt", settings() as never);
+    controller.setDefaultCompletionIntent("basic");
+    const line = "        pri";
+    const model = editorModel(line, nextUri());
+    const pos = { lineNumber: 1, column: line.length + 1 };
+    const first = await providers.completion.provideCompletionItems(
+      model as never,
+      pos,
+      { triggerKind: 0 },
+      { isCancellationRequested: false },
+    );
+    expect(first.incomplete).toBe(true);
+    await new Promise((resolve) => setTimeout(resolve, 360));
+    const retriggered = await providers.completion.provideCompletionItems(
+      model as never,
+      pos,
+      { triggerKind: 2 },
+      { isCancellationRequested: false },
+    );
+    expect(find(retriggered, "println")).toBeTruthy();
+    expect(completionCalls).toBe(1);
+  });
+
+  it("falls back to local variables and JDK types when JDT returns empty", async () => {
+    const source = [
+      "class Broken {",
+      "    void run(String arg) {",
+      "        List<String> items = List.of(arg);",
+      "        it",
+      "    }",
+      "}",
+    ].join("\n");
+    const { providers, monaco } = fakeMonaco();
+    installJavaLanguageProviders(monaco as never, apiReturning([]) as never, () => "C:/projekt", settings() as never);
+    const model = {
+      ...editorModel("        it", nextUri()),
+      getValue: () => source,
+      getValueInRange: () => "        it",
+      getLineContent: () => "        it",
+    };
+    const result = await providers.completion.provideCompletionItems(
+      model as never,
+      { lineNumber: 4, column: 11 },
+      { triggerKind: 1 },
+      { isCancellationRequested: false },
+    );
+    expect(find(result, "items")).toBeTruthy();
+    expect(find(result, "String")).toBeTruthy();
   });
 });

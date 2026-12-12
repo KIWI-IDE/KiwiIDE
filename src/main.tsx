@@ -47,6 +47,18 @@ function useLocale(value: unknown) {
   render();
 }
 
+if (typeof window !== "undefined") {
+  // Monaco's internal CancelablePromise rejects with CancellationError ("Canceled")
+  // when the active model changes or disposes mid-request. Ignore benign cancellations
+  // so fast tab switches never surface as uncaught promise rejections.
+  window.addEventListener("unhandledrejection", (event) => {
+    const reason = event.reason as { name?: string; message?: string } | undefined;
+    if (reason?.name === "Canceled" && reason?.message === "Canceled") {
+      event.preventDefault();
+    }
+  });
+}
+
 render();
 
 // The stored language can be stale — another machine's profile, or a setting

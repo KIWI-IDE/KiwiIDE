@@ -1,5 +1,6 @@
 import type * as Monaco from "monaco-editor";
 import type { CustomLanguageDefinition, KiwiApi } from "../types";
+import { narrowCommitCharacters } from "./completion-controller";
 import { monacoCompletionKind } from "./completion-kinds";
 import { reportCompletionStatus } from "./completion-status";
 import {
@@ -302,7 +303,13 @@ const documentation = (value: any): Monaco.IMarkdownString[] => {
 };
 
 /** LSP InsertReplaceEdit uses Monaco's matching insert/replace range shape. */
-export function completionFromLsp(monaco: MonacoApi, item: any, defaults: any, fallbackRange: Monaco.IRange): Monaco.languages.CompletionItem | null {
+export function completionFromLsp(
+  monaco: MonacoApi,
+  item: any,
+  defaults: any,
+  fallbackRange: Monaco.IRange,
+  allowedCommitCharacters?: string,
+): Monaco.languages.CompletionItem | null {
   if (typeof item?.label !== "string") return null;
   const edit = item.textEdit;
   const editRange = edit?.range || defaults?.editRange;
@@ -311,6 +318,7 @@ export function completionFromLsp(monaco: MonacoApi, item: any, defaults: any, f
   const range = insertRange && replaceRange
     ? { insert: lspRange(insertRange), replace: lspRange(replaceRange) }
     : editRange?.start ? lspRange(editRange) : fallbackRange;
+  const rawCommit = item.commitCharacters ?? defaults?.commitCharacters;
   return {
     label: item.labelDetails ? { label: item.label, ...item.labelDetails } : item.label,
     kind: monacoCompletionKind(item.kind, monaco.languages.CompletionItemKind) as Monaco.languages.CompletionItemKind,
@@ -322,7 +330,7 @@ export function completionFromLsp(monaco: MonacoApi, item: any, defaults: any, f
     sortText: item.sortText,
     filterText: item.filterText,
     preselect: item.preselect,
-    commitCharacters: item.commitCharacters ?? defaults?.commitCharacters,
+    commitCharacters: allowedCommitCharacters !== undefined ? narrowCommitCharacters(rawCommit, allowedCommitCharacters) : rawCommit,
     tags: item.tags,
     additionalTextEdits: item.additionalTextEdits?.map(textEdit),
   };
@@ -531,6 +539,7 @@ export function registerPolyglotLanguageProviders(
   monaco: MonacoApi,
   api: KiwiApi,
   getRootForModel: (model: Monaco.editor.ITextModel) => string,
+  getCommitCharacters: () => string = () => "(.;",
 ): PolyglotLanguageController {
   const bridge: PolyglotApi | undefined = api.polyglot;
   const disposables: Monaco.IDisposable[] = [];
@@ -799,16 +808,24 @@ export function registerPolyglotLanguageProviders(
       provideCompletionItems: async (model, cursor, context, token) => {
         const version = model.getVersionId();
         const word = model.getWordUntilPosition(cursor);
+        const lineContent = model.getLineContent(cursor.lineNumber);
         const range = { startLineNumber: cursor.lineNumber, startColumn: word.startColumn, endLineNumber: cursor.lineNumber, endColumn: word.endColumn };
-        const before = model.getLineContent(cursor.lineNumber).slice(0, cursor.column - 1);
+        // Monaco's default PHP word boundaries exclude leading `$`, which caused `$user` completions to insert `$$user`.
+        const phpDollarRange = languageId === "php" && word.startColumn > 1 && lineContent[word.startColumn - 2] === "$"
+          ? { startLineNumber: cursor.lineNumber, startColumn: word.startColumn - 1, endLineNumber: cursor.lineNumber, endColumn: word.endColumn }
+          : range;
+        const before = lineContent.slice(0, cursor.column - 1);
         const local = fallbackSuggestions(languageId, model.getValue(), before);
         const { result, timedOut } = await requestCompletion(model, cursor, context, local.length > 0, token);
         if (model.isDisposed() || model.getVersionId() !== version || token.isCancellationRequested) return { suggestions: [] };
         const items = Array.isArray(result) ? result : result?.items || [];
+        const allowedCommitChars = getCommitCharacters();
         const suggestions: Monaco.languages.CompletionItem[] = [];
         const remoteNames = new Set<string>();
         for (const item of items) {
-          const mapped = completionFromLsp(monaco, item, result?.itemDefaults, range);
+          const itemInsert = String(item?.textEdit?.newText ?? item?.textEditText ?? item?.insertText ?? item?.label ?? "");
+          const fallbackForItem = !item?.textEdit && languageId === "php" && itemInsert.startsWith("$") ? phpDollarRange : range;
+          const mapped = completionFromLsp(monaco, item, result?.itemDefaults, fallbackForItem, allowedCommitChars);
           if (!mapped) continue;
           remoteNames.add(item.label);
           resolvedItems.set(mapped, { model, item: { ...item, data: item.data ?? result?.itemDefaults?.data } });
@@ -819,7 +836,8 @@ export function registerPolyglotLanguageProviders(
           const key = `${item.label}:${item.kind}`;
           if (remoteNames.has(item.label) || localKeys.has(key)) continue;
           localKeys.add(key);
-          suggestions.push({ label: item.label, insertText: item.insertText, kind: monaco.languages.CompletionItemKind[item.kind], range, detail: item.detail, insertTextRules: item.snippet ? monaco.languages.CompletionItemInsertTextRule.InsertAsSnippet : undefined, sortText: `z-${item.kind === "Variable" ? "0" : item.kind === "Snippet" ? "1" : "2"}-${item.label}` });
+          const itemRange = languageId === "php" && item.insertText.startsWith("$") ? phpDollarRange : range;
+          suggestions.push({ label: item.label, insertText: item.insertText, kind: monaco.languages.CompletionItemKind[item.kind], range: itemRange, detail: item.detail, insertTextRules: item.snippet ? monaco.languages.CompletionItemInsertTextRule.InsertAsSnippet : undefined, sortText: `z-${item.kind === "Variable" ? "0" : item.kind === "Snippet" ? "1" : "2"}-${item.label}` });
         }
         return { suggestions, incomplete: timedOut || Boolean(result?.isIncomplete) || !tracked.get(model.uri.toString())?.available };
       },
@@ -830,7 +848,7 @@ export function registerPolyglotLanguageProviders(
         if (!state || !bridge || token.isCancellationRequested) return item;
         const resolved = await request(original.model, "completionItem/resolve", original.item, token, 2_000);
         if (!resolved) return item;
-        return completionFromLsp(monaco, { ...original.item, ...resolved }, {}, item.range as Monaco.IRange) || item;
+        return completionFromLsp(monaco, { ...original.item, ...resolved }, {}, item.range as Monaco.IRange, getCommitCharacters()) || item;
       },
     }));
     disposables.push(monaco.languages.registerHoverProvider(languageId, {
